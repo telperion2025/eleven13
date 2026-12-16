@@ -186,6 +186,10 @@ lazily and the headless test suite (`test_gui.py`) needs no display. On a
 machine without libtk, `--gui` exits with an actionable message. The plain
 stdio console (everything above) remains for headless/scripted use.
 
+### macOS app bundle
+
+On macOS, `make app` (build-time-only `app` extra: `py2app`, marker `sys_platform == 'darwin'`) builds `dist/eleven13.app` via `packaging/setup_app.py` + `packaging/Info.plist`, with `packaging/launcher.py` as the entry point — it prepends `--gui`, so double-clicking the app opens the setup form directly. The 170 MB `images/` media stay outside the bundle; attach them with the form's Browse/Recent pickers.
+
 ## 8. Exit status
 
 `0` on clean HALT-to-ODT exit; non-zero on user-facing misuse (bad arguments,

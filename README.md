@@ -30,6 +30,10 @@ uv run python -m pdp11.main --machine 11/20   # same thing, module form
 uv run eleven13 --gui                          # tkinter GUI: machine + all options in the setup form, then console + instructions panes
 ```
 
+### macOS app bundle
+
+On a Mac, `make app` builds `dist/eleven13.app` (py2app, build-time-only `app` extra; the runtime stays stdlib-only). Double-clicking the app opens the GUI setup form; `eleven13.app/Contents/MacOS/launcher --machine 11/20 --debug` passes flags through. The `images/` media (170 MB) are deliberately NOT bundled — attach them via the form's Browse/Recent pickers. See `packaging/` and docs/user-manual.md §7.
+
 `--machine {11/03,11/20,11/70,11/94}` is **required** — there is no default, because behavior differs fundamentally per machine (spec §4.1). See [docs/user-manual.md](docs/user-manual.md) for the full CLI reference and [docs/operator-manual.md](docs/operator-manual.md) for per-machine power-on/boot behavior.
 
 > The full machine run loop (SystemBoard + bus + DL11 console + ODT) is live on all four profiles. Attach a disk container with `--disk` (format auto-detected per DESIGN.md §16 — real RT-11/RSX media are under `images/`), or supply a real M9312 boot PROM with `--bootrom`. Snapshots (`--save`/`--restore`) and power-fail injection (`--powerfail`/`--powerrestore`) are available per §15/§5.5.
@@ -37,7 +41,7 @@ uv run eleven13 --gui                          # tkinter GUI: machine + all opti
 ## Quality gates (spec §18.2)
 
 ```sh
-make test     # uv run pytest            — 362 tests green
+make test     # uv run pytest            — 373 tests green
 make lint     # uv run ruff check        — zero findings
 make type     # uv run mypy --strict ... — clean on cpu/ bus/ memory/ config/ + core modules
 make check    # all of the above

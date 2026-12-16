@@ -20,6 +20,7 @@ dev = [
     "pytest-cov>=7.1.0",
 ]
 pixel = ["pygame>=2.5"]                # optional pixel render backend (spec §8), not core
+app = ["py2app>=0.28; sys_platform == 'darwin'"]  # build-time only: `make app` builds the macOS .app (packaging/)
 
 [project.scripts]
 eleven13 = "pdp11.main:main"           # CLI entry point: `eleven13 --machine 11/70`
