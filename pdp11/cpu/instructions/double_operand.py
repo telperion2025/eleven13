@@ -46,11 +46,11 @@ def _source_then_dest(cpu: CPU, src_spec: int, dst_spec: int,
     bus = cpu.bus
     assert bus is not None
     if cpu.profile.late_register_source and not src_spec & 0o70:
-        dst_ea = resolve_operand(st, bus, dst_spec, False, is_byte)
+        dst_ea = resolve_operand(st, bus, dst_spec, is_byte)
         return read_op(cpu, src_spec, -1, is_byte), dst_ea
-    src_ea = resolve_operand(st, bus, src_spec, True, is_byte)
+    src_ea = resolve_operand(st, bus, src_spec, is_byte)
     src = read_op(cpu, src_spec, src_ea, is_byte)
-    return src, resolve_operand(st, bus, dst_spec, False, is_byte)
+    return src, resolve_operand(st, bus, dst_spec, is_byte)
 
 
 @opcode(0o010000, mask=0o070000, fmt="src_dst")  # bit 15 free: MOV / MOVB pair
@@ -62,12 +62,12 @@ def instr_MOV(cpu: CPU) -> None:
     dst_spec = op_word & 0o77
     st = cpu.state
     value, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, is_byte)
+    _nz(st.psw, value, 8 if is_byte else 16)     # flags first: dst can be the PSW itself
+    st.psw.set(PSW.V, False)
     if is_byte and dst_ea < 0:            # MOVB to a register sign-extends
         st.R[dst_spec & 0o7] = value | (0o177400 if value & 0o200 else 0)
     else:
         write_op(cpu, dst_spec, dst_ea, value, is_byte)
-    _nz(st.psw, value, 8 if is_byte else 16)
-    st.psw.set(PSW.V, False)
 
 
 @opcode(0o020000, mask=0o070000, fmt="src_dst")  # word/byte pair: CMP/CMPB
@@ -111,14 +111,14 @@ def instr_ADD(cpu: CPU) -> None:
     dst_spec = op_word & 0o77
     st = cpu.state
     src, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, False)
-    dst = read_op(cpu, dst_spec, dst_ea, False)
+    dst = read_op(cpu, dst_spec, dst_ea, False, modify=True)
     true_sum = dst + src
     result = true_sum & WORD_MASK                # modulo 0o200000 (16-bit)
-    write_op(cpu, dst_spec, dst_ea, result, False)
     psw = st.psw
     _nz(psw, result, 16)
     psw.set(PSW.C, true_sum > WORD_MASK)          # carry when the true sum exceeded 16 bits
     psw.set(PSW.V, bool((~(dst ^ src) & (dst ^ result)) & SIGN_BIT))
+    write_op(cpu, dst_spec, dst_ea, result, False)
 
 
 @opcode(0o160000, mask=0o170000, fmt="src_dst")   # SUB (word only)
@@ -130,10 +130,10 @@ def instr_SUB(cpu: CPU) -> None:
     dst_spec = op_word & 0o77
     st = cpu.state
     src, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, False)
-    dst = read_op(cpu, dst_spec, dst_ea, False)
+    dst = read_op(cpu, dst_spec, dst_ea, False, modify=True)
     result = (dst - src) & WORD_MASK
-    write_op(cpu, dst_spec, dst_ea, result, False)
     _sub_flags(st.psw, dst, src, False)
+    write_op(cpu, dst_spec, dst_ea, result, False)
 
 
 def _sub_flags(psw: PSW, dst: int, src: int, is_byte: bool) -> None:
@@ -160,11 +160,11 @@ def _bitwise(cpu: CPU, func: Callable[[int, int], int], clear_v: bool, keep_c: b
     dst_spec = op_word & 0o77
     st = cpu.state
     src, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, is_byte)
-    dst = read_op(cpu, dst_spec, dst_ea, is_byte)
+    dst = read_op(cpu, dst_spec, dst_ea, is_byte, modify=write)
     result = func(src, dst) & (BYTE_MASK if is_byte else WORD_MASK)
-    if write:
-        write_op(cpu, dst_spec, dst_ea, result, is_byte)
     _nz(st.psw, result, 8 if is_byte else 16)
     if clear_v:
         st.psw.set(PSW.V, False)
+    if write:
+        write_op(cpu, dst_spec, dst_ea, result, is_byte)
     # C unchanged (keep_c is implicit: we never touch PSW.C here)

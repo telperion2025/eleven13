@@ -381,27 +381,23 @@ def test_1194_builtin_bootstrap_and_caret_odt():
 
 
 def test_1194_fpj_instructions():
-    """The J-11 FPJ is FP11-compatible at the ISA level (§5.8): LDF/ADDF/STF
-    through the 0o17xxxx group work on the 11/94 (FPU cap on-chip)."""
-    from fractions import Fraction
-
-    from pdp11.cpu.fp11 import P_F
-    from pdp11.tests.cpu_golden import make_machine, step_n
-    # SETF ; LDF AC0,@#2000 ; ADDF AC0,@#2004 ; STF AC0,@#2010 ; HALT
+    """The J-11's floating point is FP11-compatible (§5.8)."""
+    from pdp11.tests.cpu_golden import fp_value, make_machine, step_n
+    # SETF ; LDF @#2000,AC0 ; ADDF @#2004,AC0 ; STF AC0,@#2010 ; HALT
     cpu, board = make_machine(
         "11/94",
         program=[0o170001, 0o172437, 0o2000, 0o172037, 0o2004, 0o174037, 0o2010, 0o000000],
         pc=0o100)
-    board.ram.write_word(0o2002, 0o040000)                 # 1.0F
-    board.ram.write_word(0o2006, 0o040200)                 # 2.0F
+    board.ram.write_word(0o2000, 0o040200)                 # 1.0
+    board.ram.write_word(0o2004, 0o040400)                 # 2.0
     step_n(cpu, 5)
     assert cpu.state.halted
-    assert cpu.state.fp._value(cpu.state.fp.ac[0], P_F) == Fraction(3)
-    assert board.ram.read_word(0o2012) == 0o40300          # 3.0F high word
+    assert fp_value(cpu.state.fp.ac[0]) == 3
+    assert board.ram.read_word(0o2010) == 0o40500          # 3.0
 
 
 def test_1194_mmu_on_program_path():
-    """11/94 with the MMU on (J-11: MMR0 MME|DSE) — a store through the
+    """11/94 with the MMU and kernel D space on (MMR3 <2>) — a store through the
     kernel D-space APRs lands at the KDPAR physical page."""
     from pdp11.tests.cpu_golden import make_machine, step_n
     program: list[int] = []
@@ -419,11 +415,12 @@ def test_1194_mmu_on_program_path():
     mov_abs(0o077406, 0o172316)                      # KIPDR7
     mov_abs(0o177600, 0o172376)                      # KDPAR7
     mov_abs(0o077406, 0o172336)                      # KDPDR7
-    mov_abs(0o011, 0o177572)                         # MMR0: MME | DSE (bit 3)
+    mov_abs(0o004, 0o172516)                         # MMR3: kernel D space
+    mov_abs(0o001, 0o177572)                         # MMR0: MMU on
     mov_abs(0o1234, 0o040000)                        # store through D-space map
     program.append(0o000000)                         # HALT
     cpu, board = make_machine("11/94", ram_words=0o200000, program=program, pc=0o100)
-    step_n(cpu, 15)
+    step_n(cpu, 16)
     assert cpu.state.halted
     assert board.mmu is not None and board.mmu.enabled
     assert board.ram.read_word(0o200000) == 0o1234
@@ -522,7 +519,7 @@ def test_save_restore_powerflag_maxspeed_cli(tmp_path):
     assert rc == 0 and snap.exists()
     wrapper = json.loads(snap.read_text(encoding="utf-8"))
     assert wrapper["format"] == "eleven13-snapshot" and wrapper["profile"] == "11/20"
-    assert wrapper["version"] == 1 and isinstance(wrapper["core"], str)
+    assert wrapper["version"] == 2 and isinstance(wrapper["core"], str)
     rc = main(["--machine", "11/20", "--restore", str(snap)], backend=FakeBackend(b"Q\n"))
     assert rc == 0
     # restoring a snapshot into a different profile is user-facing misuse (§18.3)

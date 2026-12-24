@@ -16,13 +16,22 @@ from __future__ import annotations
 from pdp11.cpu import traps
 from pdp11.cpu.core import CPU, opcode, read_op, resolve_operand, write_op
 from pdp11.cpu.registers import PSW, Reg
+from pdp11.cpu.trap_requests import CPUERR_HALT, TRAP_BPT, TRAP_IOT, TRAP_PRV, TRAP_TRC
+
+USER = 3
 
 
 @opcode(0o000000, fmt="none")
 def instr_HALT(cpu: CPU) -> None:
     """HALT: stop the CPU; on real hardware control falls to the console
-    (ODT, §9 — wired up in M2). M1: set the halted flag only."""
-    cpu.state.halted = True
+    (ODT, §9 — wired up in M2). Outside kernel mode it
+    traps through 4 instead."""
+    st = cpu.state
+    if st.mode == 0:
+        st.halted = True
+    else:
+        st.cpu_error |= CPUERR_HALT
+        traps.trap(cpu, TRAP_PRV)
 
 
 @opcode(0o000001, fmt="none")
@@ -34,34 +43,37 @@ def instr_WAIT(cpu: CPU) -> None:
 
 @opcode(0o000002, fmt="none")
 def instr_RTI(cpu: CPU) -> None:
-    """RTI: PC <- (SP)+, PSW <- (SP)+ — return from trap/interrupt. On MMU
-    machines the mode switch happens after both pops (the saved SP bank is
-    restored via switch_mode, §5.1), and outside kernel mode the priority
-    cannot change and the mode fields can only be raised."""
+    """RTI: PC <- (SP)+, PSW <- (SP)+ — return from trap/interrupt. Outside
+    kernel mode the priority cannot change and the mode fields can only be
+    raised. A T bit it restores traces at once; the 11/20 waits for the next
+    instruction."""
+    _return_from_trap(cpu)
+    if cpu.profile.has_rtt and cpu.state.psw.value & PSW.T:
+        traps.trap(cpu, TRAP_TRC)
+
+
+def _return_from_trap(cpu: CPU) -> None:
     st = cpu.state
-    old = st.psw.value
-    old_cm = (old & PSW.Curr_MODE) >> 14
-    new_pc = traps.pop_word(cpu)
-    new_psw = traps.pop_word(cpu)
-    if old_cm:
-        modes = PSW.Curr_MODE | PSW.Prev_MODE
-        new_psw = (new_psw & ~PSW.IPL_MASK) | (old & (modes | PSW.IPL_MASK))
+    bus = cpu.bus
+    assert bus is not None
+    sp = st.R[Reg.SP]
+    new_pc = bus.read_word(sp)
+    new_psw = bus.read_word((sp + 2) & 0o177777)
+    st.R[Reg.SP] = (sp + 4) & 0o177777
+    st.load_psw(new_psw, protected=st.mode != 0)
     st.R[Reg.PC] = new_pc
-    st.psw.value = new_psw
-    if cpu.profile.has_mmu:
-        st.switch_mode((st.psw.value & PSW.Curr_MODE) >> 14, old_cm)
 
 
 @opcode(0o000003, fmt="none")
 def instr_BPT(cpu: CPU) -> None:
     """BPT: breakpoint trap through vector 000014 (shared with T-bit)."""
-    traps.trap(cpu, traps.VECTOR_TRACE)
+    traps.trap(cpu, TRAP_BPT)
 
 
 @opcode(0o000004, fmt="none")
 def instr_IOT(cpu: CPU) -> None:
     """IOT: I/O trap through vector 000020 (§5.5)."""
-    traps.trap(cpu, traps.VECTOR_IOT)
+    traps.trap(cpu, TRAP_IOT)
 
 
 @opcode(0o000005, fmt="none")
@@ -70,8 +82,10 @@ def instr_RESET(cpu: CPU) -> None:
     unchanged on the 11/20. A no-op outside kernel mode. The ~10 ms bus-init
     delay is modeled by the bus layer's cycle accounting in M2+ (§5.6), not
     by a wall clock."""
-    if cpu.state.psw.value & PSW.Curr_MODE:
+    if cpu.state.mode:
         return
+    assert cpu.bus is not None
+    cpu.bus.reset_cpu_registers()
     for dev in cpu.devices:
         cpu.clock.cancel_owned_by(dev)            # abort whatever it had in flight
         dev.int_acked = frozenset()
@@ -81,8 +95,17 @@ def instr_RESET(cpu: CPU) -> None:
 @opcode(0o000006, caps="EIS", fmt="none")
 def instr_RTT(cpu: CPU) -> None:
     """RTT: like RTI, but a T bit it restores takes effect only after the
-    next instruction (CPU.step skips the trace trap). Not on the 11/20."""
-    instr_RTI(cpu)
+    next instruction. Not on the 11/20."""
+    _return_from_trap(cpu)
+
+
+@opcode(0o000007, fmt="none")
+def instr_MFPT(cpu: CPU) -> None:
+    """MFPT: R0 <- processor type (5 on the J-11). Reserved on older CPUs."""
+    if cpu.profile.cpu_type is None:
+        traps.reserved_instruction(cpu)
+    else:
+        cpu.state.R[0] = cpu.profile.cpu_type
 
 
 @opcode(0o000240, mask=0o177740, fmt="none")      # 0o000240-0o000277: NOP + condition codes
@@ -119,7 +142,7 @@ def instr_MTPS(cpu: CPU) -> None:
     bus = cpu.bus
     assert bus is not None
     spec = cpu.last_op_word & 0o77
-    ea = resolve_operand(st, bus, spec, True, True)
+    ea = resolve_operand(st, bus, spec, True)
     val = read_op(cpu, spec, ea, True)
     psw = st.psw
     writable = 0o17 if psw.value & PSW.Curr_MODE else 0o357
@@ -134,15 +157,15 @@ def instr_MFPS(cpu: CPU) -> None:
     bus = cpu.bus
     assert bus is not None
     spec = cpu.last_op_word & 0o77
-    ea = resolve_operand(st, bus, spec, False, True)
+    ea = resolve_operand(st, bus, spec, True)
     val = st.psw.value & 0o377
+    st.psw.set(PSW.N, bool(val & 0o200))
+    st.psw.set(PSW.Z, val == 0)
+    st.psw.set(PSW.V, False)
     if ea < 0:
         st.R[spec & 0o7] = val | (0o177400 if val & 0o200 else 0)
     else:
         write_op(cpu, spec, ea, val, True)
-    st.psw.set(PSW.N, bool(val & 0o200))
-    st.psw.set(PSW.Z, val == 0)
-    st.psw.set(PSW.V, False)
 
 
 @opcode(0o006400, mask=0o177700, caps="EIS", fmt="none")  # MARK 0o0064nn
@@ -152,9 +175,11 @@ def instr_MARK_SPL(cpu: CPU) -> None:
     (Lions' PDP-11 commentary). Not on the 11/20."""
     st = cpu.state
     n = cpu.last_op_word & 0o77
-    st.R[Reg.SP] = (st.R[Reg.PC] + 2 * n) & 0o177777
-    st.R[Reg.PC] = st.R[5] & 0o177777
-    st.R[5] = traps.pop_word(cpu)
+    assert cpu.bus is not None
+    frame = (st.R[Reg.PC] + 2 * n) & 0o177777
+    st.R[Reg.PC] = st.R[5]
+    st.R[5] = cpu.bus.read_word(frame)
+    st.R[Reg.SP] = (frame + 2) & 0o177777
 
 
 def _prev_mode(cpu: CPU) -> int:
@@ -179,10 +204,13 @@ def _move_from_prev(cpu: CPU, is_instruction: bool) -> None:
     assert bus is not None
     spec = cpu.last_op_word & 0o77
     prev = _prev_mode(cpu)
-    ea = resolve_operand(st, bus, spec, True, False)
+    ea = resolve_operand(st, bus, spec)
     if ea >= 0:
-        val = bus.read_word(ea, fetch=is_instruction, mode=prev)
-    elif spec == Reg.SP and prev != (st.psw.value & PSW.Curr_MODE) >> 14:
+        # When both modes are user, MFPI reads D space: a program cannot read the
+        # text of an execute-only page.
+        i_space = is_instruction and not prev == st.mode == USER
+        val = bus.read_word(ea, fetch=i_space, mode=prev)
+    elif spec == Reg.SP and prev != st.mode:
         val = st.sps[prev]
     else:
         val = st.R[spec]
@@ -200,14 +228,15 @@ def _move_to_prev(cpu: CPU, is_instruction: bool) -> None:
     spec = cpu.last_op_word & 0o77
     prev = _prev_mode(cpu)
     val = traps.pop_word(cpu)
-    ea = resolve_operand(st, bus, spec, False, False)
+    st.register_changes = 2 << 3 | Reg.SP             # MMR1 records this pop
+    _set_nz(cpu, val)
+    ea = resolve_operand(st, bus, spec)
     if ea >= 0:
         bus.write_word(ea, val, fetch=is_instruction, mode=prev)
-    elif spec == Reg.SP and prev != (st.psw.value & PSW.Curr_MODE) >> 14:
+    elif spec == Reg.SP and prev != st.mode:
         st.sps[prev] = val
     else:
         st.R[spec] = val
-    _set_nz(cpu, val)
 
 
 @opcode(0o006500, mask=0o177700, caps="MMU", fmt="dst")   # MFPI 0o0065ss

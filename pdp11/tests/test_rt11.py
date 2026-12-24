@@ -25,7 +25,9 @@ RL02_V5 = "RTV5RL.03"
 
 
 class Machine:
-    """A booted machine with a scripted console."""
+    """A booted machine with a scripted console. It has 128K words of memory at
+    most: with the 11/70's full 4 MB, V5.3 spends 13 million instructions finding
+    out how much there is."""
 
     def __init__(self, image: str, tmp_path: Path, machine: str, device: str) -> None:
         self.disk = tmp_path / "system.dsk"
@@ -33,10 +35,11 @@ class Machine:
         self.backend = FakeBackend()
         args = build_arg_parser().parse_args(
             ["--machine", machine, "--boot", device,
+             *(["--memory", "400000"] if machine in ("11/70", "11/94") else []),
              "--rl" if device == "rl" else "--rk" if device == "rk" else "--disk", str(self.disk)])
         self.board = assemble(args, ConsoleTerminal(self.backend))
 
-    def run_until(self, text: str, max_instructions: int = 3_000_000) -> str:
+    def run_until(self, text: str, max_instructions: int = 5_000_000) -> str:
         """Run until `text` appears in new console output; return that output."""
         start = len(self.backend.output)
         step = self.board.cpu.step
@@ -58,7 +61,7 @@ class Machine:
 @pytest.mark.parametrize(("machine", "processor"), [
     ("11/03", "LSI-11 Processor"),
     ("11/20", "PDP 11/15,20 Processor"),
-    ("11/70", "PDP 11/45,50,55 Processor"),       # how V4 reports an 11/70 too
+    ("11/70", "PDP 11/70 Processor\nFP11 Hardware Floating Point Unit"),
 ])
 def test_rt11_v4_from_rk05(tmp_path: Path, machine: str, processor: str) -> None:
     rt11 = Machine(RK05_V4, tmp_path, machine, "rk")

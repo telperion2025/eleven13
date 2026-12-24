@@ -42,7 +42,7 @@ from pdp11.control.front_panel import ODT
 from pdp11.control.snapshot import save_snapshot
 from pdp11.cpu import interrupts
 from pdp11.cpu.core import COSTS, WORD_MASK
-from pdp11.cpu.mmu import MD_KER, MD_SUP, MD_USR, SPACE_D, SPACE_I
+from pdp11.cpu.mmu import MD_KER, MD_SUP, MD_USR, SPACE_D, SPACE_I, apr_index
 from pdp11.cpu.registers import PSW, Reg
 from pdp11.graphics.terminal import TerminalFrontend
 
@@ -262,7 +262,7 @@ class Debugger(ODT):
     def _peek(self, addr: int) -> int | None:
         """Read a watchpoint address; None when it bus-errors (skipped)."""
         try:
-            return self.board.read_word(addr)
+            return self.board.examine_word(addr)
         except BusInit:
             return None
 
@@ -368,11 +368,11 @@ class Debugger(ODT):
                 self._emit(f"breakpoint {pc:06o}\r\n")
                 return
             try:
-                op = self.board.read_word(pc, fetch=True)
+                op = self.board.examine_word(pc, fetch=True)
             except BusInit:
                 op = 0
             try:
-                text = disassemble(lambda a: self.board.read_word(a, fetch=True), pc)
+                text = disassemble(lambda a: self.board.examine_word(a, fetch=True), pc)
             except BusInit:
                 text = "???"                    # operand word bus-errored mid-disassembly
             self._emit(f"{pc:06o}: {op:06o}  {text}\r\n")
@@ -409,7 +409,8 @@ class Debugger(ODT):
                 ((SPACE_I, MD_SUP), "S I"), ((SPACE_D, MD_SUP), "S D"),
                 ((SPACE_I, MD_USR), "U I"), ((SPACE_D, MD_USR), "U D"))
         for (space, mode), label in sets:
-            pairs = " ".join(f"{mmu.par[space][mode][p]:06o}/{mmu.pdr[space][mode][p]:06o}"
+            apr = apr_index(space, mode, 0)
+            pairs = " ".join(f"{mmu.par[apr + p]:06o}/{mmu.pdr[apr + p]:06o}"
                              for p in range(8))
             lines.append(f"  {label} APR0-7 PAR/PDR: {pairs}")
         self._emit("\r\n".join(lines) + "\r\n")

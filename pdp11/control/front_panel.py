@@ -111,7 +111,7 @@ class ODT:
         None to prompt again."""
         line = line.strip()
         if not line:
-            self._emit(f"{self.current:06o}/ {self.board.read_word(self.current):06o}\r\n")
+            self._emit(f"{self.current:06o}/ {self.board.examine_word(self.current):06o}\r\n")
             return None
         if line in ("Q", "q"):
             return "quit"
@@ -132,7 +132,7 @@ class ODT:
                 self._emit("?\r\n")
                 return None
             self.current = addr
-            self._emit(f"{addr:06o}/ {self.board.read_word(addr):06o}\r\n")
+            self._emit(f"{addr:06o}/ {self.board.examine_word(addr):06o}\r\n")
             return None
         if line.endswith("\\"):
             addr = self._oct(line[:-1])

@@ -15,8 +15,8 @@ check, §19.1):
   `fetch` flag — §5.7 "instruction fetch must not touch the D-space map")
   to 22-bit physical, then route: RAM, the boot ROM window, or the I/O
   page. On 22-bit machines the I/O page lives at physical 0o17760000+ (the
-  top 8 KB of the 22-bit space, SIMH IOPAGEBASE) and the flat 16-bit window
-  0o160000-0o200000 aliases it so MMU-off code (boot ROM) reaches devices.
+  top 8 KB of the 22-bit space); with the MMU off, the top 8 KB of the 16-bit
+  virtual space maps there (cpu/mmu.py).
 
 Devices never see virtual addresses: DMA transfers go through the board's
 DMA faces — `dma_host` (18-bit Unibus address, through the Unibus map when
@@ -27,12 +27,11 @@ Both count one bus cycle per word into cycles_used (§5.6).
 Bus-error behavior is profile-driven (§5.5): the UNIBUS_TIMEOUT model
 (odd-address word access, nonexistent memory, unassigned I/O window) raises
 BusInit, which the CPU core routes to vector 000004; MMU page faults raise
-MMUAbort (a BusInit subclass, cpu/mmu.py) routed to vector 000250 when MMR0
-TENB is set. M4's LSI11_TOLERANT odd-address word access splits into a byte
-pair (nonexistent-memory traps cleanly; backplane-dependent variants are
-flagged §22.1). DCJ11_STRICT (M6, 11/94 J-11) is implemented: strict
-timeout raising BusInit on nonexistent memory AND on odd-address word access
-(no byte-split quirk); micro-trap format differences vs the 11/70 are
+MMUAbort (a BusInit subclass, cpu/mmu.py), which goes to vector 000250. On the
+LSI-11 (LSI11_TOLERANT) a word access ignores address bit 0 (nonexistent
+memory traps cleanly; backplane-dependent variants are flagged §22.1). DCJ11_STRICT
+(M6, 11/94 J-11) is implemented: strict timeout raising BusInit on nonexistent
+memory AND on odd-address word access; micro-trap format differences vs the 11/70 are
 flagged §22.4.
 """
 
@@ -45,9 +44,17 @@ from pdp11.bus.qbus import QBus
 from pdp11.bus.unibus import Unibus
 from pdp11.config.profiles import BusErrorModel, BusType, CpuCap, MachineProfile
 from pdp11.cpu import interrupts
+from pdp11.cpu.control_registers import (
+    CPU_REGISTERS_BASE,
+    SWITCH_REGISTER_BASE,
+    CPURegisters,
+    SwitchRegister,
+)
 from pdp11.cpu.core import CPU
 from pdp11.cpu.mmu import (
     APR_BLOCKS,
+    J11_MMU,
+    KB11_MMU,
     MMR012_BASE,
     MMR3_BASE,
     MMR3_BME,
@@ -57,6 +64,8 @@ from pdp11.cpu.mmu import (
     MMR3Window,
 )
 from pdp11.cpu.registers import PSW, Reg
+from pdp11.cpu.trap_requests import CPUERR_NXM, CPUERR_ODD, TRAP_NXM, TRAP_ODD
+from pdp11.cpu.traps import check_stack
 from pdp11.memory.io_page import IOPPage
 from pdp11.memory.map_registers import (
     MAP_WINDOW_BASE,
@@ -73,8 +82,7 @@ WORD_MASK = 0o177777
 
 class PSWWindow(BusDevice):
     """The PSW as an I/O-page register at octal 177776 (low byte 177777),
-    per §17.6. On machines without an MMU the mode bits read as 0 and
-    writes to them are ignored (PSW docstring; 11/20 behavior)."""
+    per §17.6. Only the 11/20 lets a write here change the T bit."""
 
     window_size = 2
     name = "PSW"
@@ -88,14 +96,11 @@ class PSWWindow(BusDevice):
         return self._cpu.state.psw.value
 
     def write_word(self, offset: int, value: int) -> None:
-        """Write the PSW word; mode bits are dropped without an MMU."""
-        v = value & WORD_MASK
-        if not self._profile.has_mmu:
-            v &= ~(PSW.Curr_MODE | PSW.Prev_MODE)
-        old_cm = (self._cpu.state.psw.value & PSW.Curr_MODE) >> 14
-        self._cpu.state.psw.value = v
-        if self._profile.has_mmu:
-            self._cpu.state.switch_mode((v & PSW.Curr_MODE) >> 14, old_cm)
+        """Write the PSW word."""
+        state = self._cpu.state
+        if not self._profile.psw_write_sets_t:
+            value = (value & ~PSW.T) | (state.psw.value & PSW.T)
+        state.load_psw(value)
 
     def read_byte(self, offset: int) -> int:
         """Byte read: offset 0 = condition byte, offset 1 = mode/IPL byte."""
@@ -103,18 +108,12 @@ class PSWWindow(BusDevice):
         return v & 0o377 if offset == 0 else (v >> 8) & 0o377
 
     def write_byte(self, offset: int, value: int) -> None:
-        """Byte write to either PSW half (the classic way to set IPL/T)."""
-        psw = self._cpu.state.psw
-        old_cm = (psw.value & PSW.Curr_MODE) >> 14
+        """Byte write to either PSW half (the classic way to set IPL)."""
+        psw = self._cpu.state.psw.value
         if offset == 0:
-            psw.value = (psw.value & 0o177400) | (value & 0o377)
+            self.write_word(0, (psw & 0o177400) | value)
         else:
-            v = (psw.value & 0o377) | ((value & 0o377) << 8)
-            if not self._profile.has_mmu:
-                v &= ~(PSW.Curr_MODE | PSW.Prev_MODE)
-            psw.value = v
-        if self._profile.has_mmu:
-            self._cpu.state.switch_mode((psw.value & PSW.Curr_MODE) >> 14, old_cm)
+            self.write_word(0, (psw & 0o377) | value << 8)
 
     def serialize(self) -> dict[str, Any]:
         """PSW state for snapshots (§15)."""
@@ -195,11 +194,8 @@ class SystemBoard:
         self.ram = RAM(words)
         # The I/O page is the TOP 8 KB of the 16-bit window (0o160000-0o177777,
         # §6.2; documented in docs/acceptance-checklist.md). On 22-bit machines
-        # the physical I/O page is the top 8 KB of the 22-bit space
-        # (0o17760000+, SIMH IOPAGEBASE) and 0o160000-0o200000 aliases it so
-        # flat (MMU-off) code reaches devices.
+        # the physical I/O page is the top 8 KB of the 22-bit space.
         self._io_base = 0o160000 if bits <= 18 else (1 << bits) - 0o20000
-        self._io_alias = 0o160000 if bits > 18 else None
         self.io_page = IOPPage(0o160000)       # 16-bit-convention register map
         self.rom: ROM | None = None            # boot PROM overlay (§13)
         self.rom_base = 0
@@ -222,9 +218,10 @@ class SystemBoard:
         # M5: MMU + Unibus map on has_mmu profiles; register windows attach
         # into the I/O page (addresses in cpu/mmu.py docstring).
         # M6: on the 22-bit Q-Bus profile (11/94) the Q22-CD map replaces the
-        # Unibus map, and the J-11 selects I/D via MMR0 <3> (dspace_mmr0).
+        # Unibus map.
+        is_j11 = profile.bus_error_model is BusErrorModel.DCJ11_STRICT
         self.mmu: MMU | None = (
-            MMU(dspace_mmr0=profile.bus is BusType.QBUS) if profile.has_mmu else None)
+            MMU(J11_MMU if is_j11 else KB11_MMU, self.cpu.state) if profile.has_mmu else None)
         self.map: UnibusMap | Q22Map | None = None
         if profile.has_mmu:
             if profile.bus is BusType.UNIBUS:
@@ -240,6 +237,14 @@ class SystemBoard:
                 self.io_page.attach(MAP_WINDOW_BASE, self.map)
             elif isinstance(self.map, Q22Map):
                 self.io_page.attach(Q22_MAP_WINDOW_BASE, self.map)
+        self.cpu_registers: CPURegisters | None = None
+        if self.mmu is not None:
+            self.cpu_registers = CPURegisters(self.cpu.state, self.ram.window_size, is_j11=is_j11)
+            self.io_page.attach(CPU_REGISTERS_BASE, self.cpu_registers)
+        self.switch_register: SwitchRegister | None = None
+        if profile.has_switch_register:
+            self.switch_register = SwitchRegister()
+            self.io_page.attach(SWITCH_REGISTER_BASE, self.switch_register)
         # DMA faces for devices (§6.1): Unibus/Q-Bus NPR (map applied) and
         # Massbus (direct 22-bit physical).
         self.dma_host = _DMAFace(self, use_map=True)
@@ -262,54 +267,55 @@ class SystemBoard:
     def _va_to_pa(self, va: int, *, fetch: bool, mode: int | None,
                   is_write: bool) -> int:
         """Translate a CPU virtual address to physical. Flat when the profile
-        has no MMU or the MMU is disabled (MMR0 MME clear). `fetch` selects
-        I-space (instruction fetches never touch the D-space map, §5.7);
-        `mode` overrides the PSW current mode (MFPI/MTPI previous-space)."""
-        if self.mmu is None or not self.mmu.enabled:
-            return va & self._addr_mask
-        cm = mode if mode is not None else (self.cpu.state.psw.value & PSW.Curr_MODE) >> 14
-        return self.mmu.translate(va & WORD_MASK, cm, is_instruction=fetch,
-                                  is_write=is_write, phys_bits=self.profile.physical_bits)
+        has no MMU. `fetch` selects I-space (instruction fetches never touch
+        the D-space map, §5.7); `mode` overrides the PSW current mode
+        (MFPI/MTPI previous-space, trap vectors and stacks)."""
+        if self.mmu is None:
+            return va
+        cm = self.cpu.state.psw.value >> 14 if mode is None else mode
+        return self.mmu.translate(va, cm, is_instruction=fetch, is_write=is_write)
 
     # -- physical routing -------------------------------------------------------
     def _classify_phys(self, pa: int) -> tuple[str, int]:
         """Route a physical address: ('rom'|'io'|'ram'|'none', device addr)."""
-        if self.rom is not None:
-            offset = pa - self.rom_base
-            if self._io_alias is not None and pa >= 0o17600000:
-                offset -= 0o17600000                              # 22-bit mirror
-            # A real PROM window is 256 words. A 512-word image reaches 174777, which
-            # is where the RL11 lives, so past that point an attached device wins.
-            if 0 <= offset < len(self.rom.data) * 2 and (
-                    offset < ROM_WINDOW_BYTES
-                    or not self.io_page.is_assigned(self.rom_base + offset)):
-                return "rom", offset
         if pa >= self._io_base:
-            return "io", 0o160000 + (pa - self._io_base)           # 22-bit I/O page
-        if self._io_alias is not None and self._io_alias <= pa < 0o200000:
-            return "io", pa                                         # flat 16-bit alias
-        if pa < len(self.ram.data) * 2:
+            addr = 0o160000 + (pa - self._io_base)
+            if self.rom is not None:
+                offset = addr - self.rom_base
+                # A real PROM window is 256 words. A 512-word image reaches 174777, which
+                # is where the RL11 lives, so past that point an attached device wins.
+                if 0 <= offset < len(self.rom.data) * 2 and (
+                        offset < ROM_WINDOW_BYTES or not self.io_page.is_assigned(addr)):
+                    return "rom", offset
+            return "io", addr
+        if pa < self.ram.window_size:
             return "ram", pa
         return "none", pa
 
     def _bus_error(self, addr: int, is_word: bool) -> NoReturn:
         """Apply the profile's bus_error_model (§5.5). UNIBUS_TIMEOUT raises
-        BusInit (-> vector 000004 in the CPU; MMUAbort carries its own vector);
-        the LSI-11/DCJ-11 quirk sets must not be guessed here (§19.10, §22.1)."""
+        BusInit (-> vector 000004 in the CPU); the LSI-11/DCJ-11 quirk sets must
+        not be guessed here (§19.10, §22.1)."""
         model = self.profile.bus_error_model
+        odd = is_word and bool(addr & 1)
+        request = TRAP_ODD if odd else TRAP_NXM
+        cpu_error = CPUERR_ODD if odd else CPUERR_NXM
         if model is BusErrorModel.UNIBUS_TIMEOUT:
-            kind = "odd-address word access" if is_word and addr & 1 else "nonexistent memory"
-            raise BusInit(f"Unibus timeout ({kind}) at octal {oct(addr)}")
+            kind = "odd-address word access" if odd else "nonexistent memory"
+            raise BusInit(f"Unibus timeout ({kind}) at octal {oct(addr)}",
+                          request=request, cpu_error=cpu_error)
         if model is BusErrorModel.LSI11_TOLERANT:
             # nonexistent memory on the LSI-11 depends on backplane config
             # (§5.5); v1 models a clean Q-Bus timeout — flagged §22.1
-            raise BusInit(f"Q-Bus timeout (nonexistent memory) at octal {oct(addr)}")
+            raise BusInit(f"Q-Bus timeout (nonexistent memory) at octal {oct(addr)}",
+                          request=request, cpu_error=cpu_error)
         if model is BusErrorModel.DCJ11_STRICT:
             # J-11 (11/94, M6): strict timeout on nonexistent memory AND on
             # odd-address word access (no byte-split quirk); the micro-trap
             # format differences vs the 11/70 are flagged §22.4
-            kind = "odd-address word access" if is_word and addr & 1 else "nonexistent memory"
-            raise BusInit(f"J-11 bus timeout ({kind}) at octal {oct(addr)}")
+            kind = "odd-address word access" if odd else "nonexistent memory"
+            raise BusInit(f"J-11 bus timeout ({kind}) at octal {oct(addr)}",
+                          request=request, cpu_error=cpu_error)
         raise NotImplementedError(f"§5.5 bus_error_model {model.name}")
 
     def _route_read_word(self, pa: int) -> int:
@@ -362,50 +368,47 @@ class SystemBoard:
         else:
             self._bus_error(pa, is_word=False)
 
+    def _odd_address(self, va: int) -> int:
+        """A word access at an odd address traps, except on the LSI-11, which
+        ignores address bit 0."""
+        if self.profile.bus_error_model is not BusErrorModel.LSI11_TOLERANT:
+            self._bus_error(va, is_word=True)
+        return va - 1
+
     # -- CPU-facing bus (virtual on MMU machines) -------------------------------
     def _va_mask(self) -> int:
         """CPU address width: 16-bit virtual on MMU machines, else the full
         physical bus width (16-bit 11/20, 18-bit 11/03)."""
         return WORD_MASK if self.mmu is not None else self._addr_mask
 
-    def read_word(self, addr: int, *, fetch: bool = False, mode: int | None = None) -> int:
+    def read_word(self, addr: int, *, fetch: bool = False, mode: int | None = None,
+                  modify: bool = False) -> int:
         """Read a 16-bit word. On MMU machines `addr` is virtual: `fetch`
-        selects I-space. One bus cycle per transfer (§5.6)."""
+        selects I-space. `modify` means a write to the same operand follows, so
+        write access is checked now. One bus cycle per transfer (§5.6)."""
         va = addr & self._va_mask()
-        if va & 1 and self.profile.bus_error_model is BusErrorModel.LSI11_TOLERANT \
-                and self.mmu is None:
-            # LSI-11 quirk (§5.5): an odd-address word read is split into two
-            # byte transfers instead of trapping uniformly — flagged §22.4
-            lo = self.read_byte(va)
-            hi = self.read_byte((va + 1) & self._addr_mask)
-            return lo | (hi << 8)
         self.cycles_used += 1
-        if va & 1:                             # Unibus word reads must be even
-            self._bus_error(va, is_word=True)
-        pa = self._va_to_pa(va, fetch=fetch, mode=mode, is_write=False)
+        if va & 1:
+            va = self._odd_address(va)
+        pa = self._va_to_pa(va, fetch=fetch, mode=mode, is_write=modify)
         return self._route_read_word(pa)
 
     def write_word(self, addr: int, value: int, *, fetch: bool = False,
                    mode: int | None = None) -> None:
         """Write a 16-bit word (virtual on MMU machines). One bus cycle."""
         va = addr & self._va_mask()
-        if va & 1 and self.profile.bus_error_model is BusErrorModel.LSI11_TOLERANT \
-                and self.mmu is None:
-            # LSI-11 quirk (§5.5): odd-address word write splits into bytes
-            self.write_byte(va, value & 0o377)
-            self.write_byte((va + 1) & self._addr_mask, (value >> 8) & 0o377)
-            return
         self.cycles_used += 1
         if va & 1:
-            self._bus_error(va, is_word=True)
+            va = self._odd_address(va)
         pa = self._va_to_pa(va, fetch=fetch, mode=mode, is_write=True)
         self._route_write_word(pa, value)
 
-    def read_byte(self, addr: int, *, fetch: bool = False, mode: int | None = None) -> int:
+    def read_byte(self, addr: int, *, fetch: bool = False, mode: int | None = None,
+                  modify: bool = False) -> int:
         """Read an 8-bit byte — legal on either half of any word (§6.2)."""
         va = addr & self._va_mask()
         self.cycles_used += 1
-        pa = self._va_to_pa(va, fetch=fetch, mode=mode, is_write=False)
+        pa = self._va_to_pa(va, fetch=fetch, mode=mode, is_write=modify)
         return self._route_read_byte(pa)
 
     def write_byte(self, addr: int, value: int, *, fetch: bool = False,
@@ -415,6 +418,42 @@ class SystemBoard:
         self.cycles_used += 1
         pa = self._va_to_pa(va, fetch=fetch, mode=mode, is_write=True)
         self._route_write_byte(pa, value)
+
+    # -- console access ----------------------------------------------------------
+    def examine_word(self, addr: int, *, fetch: bool = False) -> int:
+        """Read a word the way the CPU would see it, for the console and the
+        debugger: the program's MMU status registers and flags stay as they were."""
+        if self.mmu is None:
+            return self.read_word(addr, fetch=fetch)
+        state = self.cpu.state
+        saved, requests = self.mmu.serialize(), state.trap_requests
+        try:
+            return self.read_word(addr, fetch=fetch)
+        finally:
+            self.mmu.deserialize(saved)
+            state.trap_requests = requests
+
+    # -- trap and reset hooks for the CPU ----------------------------------------
+    def check_stack(self, sp: int) -> None:
+        """SP was decremented: apply the kernel stack limit."""
+        check_stack(self.cpu, sp)
+
+    def trap_entry(self, vector: int) -> None:
+        """A trap sequence starts: memory management records the vector."""
+        if self.mmu is not None:
+            self.mmu.trap_entry(vector)
+
+    def trap_done(self) -> None:
+        """The trap sequence finished."""
+        if self.mmu is not None:
+            self.mmu.trap_done()
+
+    def reset_cpu_registers(self) -> None:
+        """RESET instruction: memory management off, PIRQ and stack limit clear."""
+        if self.mmu is not None:
+            self.mmu.reset()
+        if self.cpu_registers is not None:
+            self.cpu_registers.reset()
 
     # -- device attachment (M2+) ---------------------------------------------
     def attach_device(self, address: int, device: BusDevice) -> None:

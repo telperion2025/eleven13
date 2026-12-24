@@ -15,6 +15,8 @@ Hand-assembled words used below (octal):
 
 from __future__ import annotations
 
+from fractions import Fraction
+from math import frexp
 from typing import Any
 
 import pytest
@@ -42,6 +44,24 @@ def make_machine(profile_key: str = "11/20", ram_words: int = 0o20000,
     cpu.state.R[Reg.PC] = pc
     cpu.state.R[Reg.SP] = sp
     return cpu, board
+
+
+def fp_number(x: float) -> int:
+    """A Python float as a 64-bit PDP-11 D-format number (F is its top half)."""
+    if not x:
+        return 0
+    mantissa, exponent = frexp(abs(x))                  # 0.5 <= mantissa < 1
+    return (x < 0) << 63 | (exponent + 128) << 55 | int(mantissa * 2**56) - (1 << 55)
+
+
+def fp_value(number: int) -> Fraction:
+    """The exact value of a 64-bit PDP-11 D-format number."""
+    exponent = number >> 55 & 0o377
+    if not exponent:
+        return Fraction(0)
+    fraction = Fraction(number & (1 << 55) - 1 | 1 << 55, 1 << 56)
+    magnitude = fraction * Fraction(2) ** (exponent - 128)
+    return -magnitude if number >> 63 else magnitude
 
 
 def step_n(cpu: CPU, n: int) -> list[tuple[int, int]]:

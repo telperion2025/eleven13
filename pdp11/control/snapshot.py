@@ -46,7 +46,7 @@ from pdp11.board import SystemBoard
 from pdp11.errors import EmulationError
 
 FORMAT = "eleven13-snapshot"
-VERSION = 1
+VERSION = 2
 
 
 def _pack_words(data: Any) -> str:
@@ -95,6 +95,11 @@ def _event_fn(ref: dict[str, Any], board: SystemBoard) -> Callable[[], None]:
     return fn
 
 
+# CPUState integers saved under their own names.
+CPU_SCALARS = ("trap_requests", "cpu_error", "stack_limit", "pirq", "register_changes",
+               "instruction_pc")
+
+
 def snapshot_state(board: SystemBoard) -> dict[str, Any]:
     """The full machine state as a JSON-safe dict (the binary core, pre-pack)."""
     st = board.cpu.state
@@ -118,6 +123,8 @@ def snapshot_state(board: SystemBoard) -> dict[str, Any]:
             "R": list(st.R), "psw": st.psw.value, "halted": st.halted,
             "waiting": st.waiting, "banked": st.banked, "sps": list(st.sps),
             "fp": st.fp.serialize(),
+            **{key: getattr(st, key) for key in CPU_SCALARS},
+            "other_set": list(st.other_set),
         },
         "mmu": board.mmu.serialize() if board.mmu is not None else None,
         "map": board.map.serialize() if board.map is not None else None,
@@ -140,7 +147,8 @@ def restore_state(board: SystemBoard, state: dict[str, Any]) -> None:
             f"snapshot is for profile {state['profile']!r}, this machine is "
             f"{board.profile.key!r} — refusing to restore (§15)")
     cpu = state["cpu"]
-    for key in ("R", "psw", "halted", "waiting", "banked", "sps", "fp"):
+    for key in ("R", "psw", "halted", "waiting", "banked", "sps", "fp", "other_set",
+                *CPU_SCALARS):
         if key not in cpu:
             raise ValueError(f"snapshot cpu state missing {key!r}")
     ram = state["ram"]
@@ -175,6 +183,9 @@ def restore_state(board: SystemBoard, state: dict[str, Any]) -> None:
     st.waiting = cpu["waiting"]
     st.banked = cpu["banked"]
     st.sps = array("H", cpu["sps"])
+    st.other_set = array("H", cpu["other_set"])
+    for key in CPU_SCALARS:
+        setattr(st, key, cpu[key])
     st.fp.deserialize(cpu["fp"])
     board.cycles_used = state.get("cycles_used", 0)
     clock_state = state["clock"]

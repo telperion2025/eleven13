@@ -20,11 +20,13 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from pdp11.bus.abstract_bus import BusDevice
-from pdp11.cpu.registers import Reg
+from pdp11.cpu.trap_requests import VECTOR_PIRQ
 from pdp11.cpu.traps import enter_vector
 
 if TYPE_CHECKING:  # pragma: no cover — typing only
     from pdp11.cpu.core import CPU
+
+PIRQ_LEVEL = 0o340                         # highest level requested, as encoded in PIRQ
 
 
 def pending(devices: Iterable[BusDevice]) -> tuple[int, int] | None:
@@ -48,24 +50,26 @@ def pending(devices: Iterable[BusDevice]) -> tuple[int, int] | None:
 
 def service(cpu: CPU, req: tuple[int, int] | None) -> bool:
     """
-    Vector one interrupt whose request the BUS arbiter already granted
-    (CPU.step passes bus.poll_interrupt(); §6.1 — the CPU never polls
-    devices directly).
+    Vector one interrupt: a program interrupt request (PIRQ register) or the
+    device request the BUS arbiter granted (CPU.step passes
+    bus.poll_interrupt(); §6.1 — the CPU never polls devices directly).
 
     Returns True if the interrupt was vectored. It is taken only if the
-    request's BR level outranks the PSW IPL (§5.5).
+    request's level outranks the PSW IPL (§5.5). At equal levels PIRQ goes
+    first, and it stays requested until software clears the register.
     """
+    st = cpu.state
+    if st.pirq:
+        level = (st.pirq & PIRQ_LEVEL) >> 5
+        if level > st.psw.ipl and (req is None or level >= req[1]):
+            enter_vector(cpu, VECTOR_PIRQ)
+            return True
     if req is None:
         return False
     vector, ipl = req
-    st = cpu.state
     if ipl <= st.psw.ipl:
         return False                       # masked by current priority
-    # interrupt entry vectors like a trap: PSW then PC pushed, vector loaded;
-    # on MMU machines the vector comes from kernel D space and the stack is
-    # the new mode's (traps.enter_vector, §5.5/§5.7)
     assert cpu.bus is not None
     cpu.bus.acknowledge_interrupt(vector)
-    enter_vector(cpu, vector, st.R[Reg.PC], st.psw.value)
-    st.waiting = False                     # WAIT exits on any taken interrupt
+    enter_vector(cpu, vector)
     return True

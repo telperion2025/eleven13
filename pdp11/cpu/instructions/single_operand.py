@@ -46,8 +46,9 @@ def _single(cpu: CPU, sub_op: int, is_byte: bool) -> None:
     st = cpu.state
     bus = cpu.bus
     assert bus is not None
-    ea = resolve_operand(st, bus, dst_spec, False, is_byte)
-    old = read_op(cpu, dst_spec, ea, is_byte)
+    ea = resolve_operand(st, bus, dst_spec, is_byte)
+    # CLR and TST do not read and rewrite; the others do
+    old = 0 if sub_op == 0o50 else read_op(cpu, dst_spec, ea, is_byte, modify=sub_op != 0o57)
     psw = st.psw
     mask = BYTE_MASK if is_byte else WORD_MASK
     sign = 0o200 if is_byte else SIGN_BIT
@@ -154,17 +155,19 @@ _register_single_operand()
 
 @opcode(0o000300, mask=0o177700, fmt="dst")       # SWAB (word only)
 def instr_SWAB(cpu: CPU) -> None:
-    """SWAB dst: swap the two bytes of dst. N,Z from result bits <7:0>; V=0; C=0."""
+    """SWAB dst: swap the two bytes of dst. N,Z from result bits <7:0>; C=0;
+    V=0, except on the 11/20, which leaves it alone."""
     dst_spec = cpu.last_op_word & 0o77
     st = cpu.state
     bus = cpu.bus
     assert bus is not None
-    ea = resolve_operand(st, bus, dst_spec, False, False)
-    old = read_op(cpu, dst_spec, ea, False)
+    ea = resolve_operand(st, bus, dst_spec)
+    old = read_op(cpu, dst_spec, ea, False, modify=True)
     result = ((old << 8) | (old >> 8)) & WORD_MASK
-    write_op(cpu, dst_spec, ea, result, False)
     psw = st.psw
     psw.set(PSW.N, bool(result & 0o200))          # N from the NEW low byte
     psw.set(PSW.Z, (result & BYTE_MASK) == 0)
-    psw.set(PSW.V, False)
+    if cpu.profile.swab_clears_v:
+        psw.set(PSW.V, False)
     psw.set(PSW.C, False)
+    write_op(cpu, dst_spec, ea, result, False)

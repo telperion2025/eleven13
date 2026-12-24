@@ -12,12 +12,9 @@ offset = ua<12:0>). Each entry is a 22-bit physical BYTE base:
 The map is enabled for DMA by MMR3 <5> BME (cpu_bme in SIMH); when disabled,
 Unibus addresses pass through as 18-bit physical.
 
-Register window (real 11/70: Unibus 772200-772276, each entry in TWO Unibus
-words: even word = entry<15:0>, odd word = entry<21:16>; SIMH stores them as
-longwords at 4-byte stride). In this emulator's 16-bit I/O-page convention
-the window sits at 0o172400-0o172477 (see pdp11/cpu/mmu.py docstring and
-docs/acceptance-checklist.md — on the real machine 772200 aliases the
-supervisor APRs in 18-bit space).
+Register window: 170200-170376, two words per entry: the even word holds
+entry<15:1> (bit 0 is always 0), the odd word entry<21:16>. RESET does not
+change the entries.
 
 The 11/94 Q22-CD map (M6): 16 entries, each the 22-bit base of a 256 KB
 block of Q-Bus address space (block = qa<21:18>):
@@ -46,9 +43,8 @@ MAP_PAGE_SHIFT = 13           # ua<17:13> = map page number
 UNIBUS_MASK_18 = 0o777777     # 18-bit Unibus address space
 PHYS_MASK_22 = 0o17777777     # 22-bit physical
 
-# This emulator's 16-bit-convention window for the map registers.
-MAP_WINDOW_BASE = 0o172400
-MAP_WINDOW_SIZE = 0o100       # 32 entries x 4 bytes
+MAP_WINDOW_BASE = 0o170200
+MAP_WINDOW_SIZE = 0o200       # 32 entries x 4 bytes
 
 Q22_MAP_ENTRIES = 16          # 16 blocks of 256 KB = 4 MB (22-bit Q-Bus)
 Q22_BLOCK_SHIFT = 18          # qa<21:18> = map block number
@@ -87,28 +83,23 @@ class UnibusMap(BusDevice):
 
     def write_word(self, offset: int, value: int) -> None:
         entry = (offset >> 2) & 0o37
-        v = value & 0o177777
+        old = self.entries[entry]
         if offset & 2:
-            self.entries[entry] = (self.entries[entry] & 0o177777) | ((v & 0o77) << 16)
+            self.entries[entry] = (old & 0o177777) | (value & 0o77) << 16
         else:
-            self.entries[entry] = (self.entries[entry] & 0o17760000) | v
-        self.entries[entry] &= PHYS_MASK_22
+            self.entries[entry] = (old & 0o17600000) | (value & 0o177776)
 
     def read_byte(self, offset: int) -> int:
-        word = self.read_word(offset & 0o177774)
+        word = self.read_word(offset & 0o177776)
         return word & 0o377 if offset % 2 == 0 else (word >> 8) & 0o377
 
     def write_byte(self, offset: int, value: int) -> None:
-        reg = offset & 0o177774
+        reg = offset & 0o177776
         cur = self.read_word(reg)
         if offset % 2 == 0:
             self.write_word(reg, (cur & 0o177400) | (value & 0o377))
         else:
             self.write_word(reg, (cur & 0o000377) | ((value & 0o377) << 8))
-
-    def reset(self) -> None:
-        """Bus init clears the map (all entries -> physical 0)."""
-        self.entries = [0] * MAP_ENTRIES
 
     def serialize(self) -> dict[str, Any]:
         return {"entries": list(self.entries)}
@@ -152,15 +143,15 @@ class Q22Map(BusDevice):
         if offset & 2:
             self.entries[entry] = (self.entries[entry] & 0o177777) | ((v & 0o77) << 16)
         else:
-            self.entries[entry] = (self.entries[entry] & 0o17760000) | v
+            self.entries[entry] = (self.entries[entry] & 0o17600000) | v
         self.entries[entry] &= PHYS_MASK_22
 
     def read_byte(self, offset: int) -> int:
-        word = self.read_word(offset & 0o177774)
+        word = self.read_word(offset & 0o177776)
         return word & 0o377 if offset % 2 == 0 else (word >> 8) & 0o377
 
     def write_byte(self, offset: int, value: int) -> None:
-        reg = offset & 0o177774
+        reg = offset & 0o177776
         cur = self.read_word(reg)
         if offset % 2 == 0:
             self.write_word(reg, (cur & 0o177400) | (value & 0o377))

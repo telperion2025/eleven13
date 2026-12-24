@@ -24,8 +24,8 @@ from typing import NamedTuple, Protocol
 from pdp11.bus.abstract_bus import BusDevice, BusInit
 from pdp11.config.profiles import CpuCap, MachineProfile
 from pdp11.cpu import interrupts, traps
-from pdp11.cpu.mmu import MMUAbort
-from pdp11.cpu.registers import PSW, CPUState, Reg
+from pdp11.cpu.registers import PSW, STACK_YELLOW, CPUState, Reg
+from pdp11.cpu.trap_requests import TRAP_TRC
 from pdp11.errors import EmulationError
 from pdp11.system_clock import SystemClock
 
@@ -35,7 +35,6 @@ DEC_REG_NUM = 0o07    # mask covering register bits <2:0> of an operand specifie
 
 WORD_MASK = 0o177777  # PDP-11 arithmetic is always modulo 0o200000 (16-bit)
 BYTE_MASK = 0o377
-OP_RTT = 0o000006
 SIGN_BIT = 0o100000   # bit 15: the sign of a 16-bit word
 
 # Per-instruction BASE bus-cycle cost keyed by opcode group (op_word >> 12),
@@ -64,15 +63,18 @@ class MemoryInterface(Protocol):
     in M1 (SystemBoard); MMU-mapped 22-bit mode is selected here in M5/M6.
     On MMU machines addresses are 16-bit virtual: `fetch=True` selects
     I-space (instruction fetches never touch the D-space map, §5.7) and
-    `mode` overrides the PSW current mode (MFPI/MTPI previous-space)."""
+    `mode` overrides the PSW current mode (MFPI/MTPI previous-space).
+    `modify` marks a read whose operand the instruction then writes."""
 
     cycles_used: int  # bus transfers since begin_instruction() — the operand cost
 
     def begin_instruction(self) -> None: ...
-    def read_word(self, addr: int, *, fetch: bool = False, mode: int | None = None) -> int: ...
+    def read_word(self, addr: int, *, fetch: bool = False, mode: int | None = None,
+                  modify: bool = False) -> int: ...
     def write_word(self, addr: int, value: int, *, fetch: bool = False,
                    mode: int | None = None) -> None: ...
-    def read_byte(self, addr: int, *, fetch: bool = False, mode: int | None = None) -> int: ...
+    def read_byte(self, addr: int, *, fetch: bool = False, mode: int | None = None,
+                  modify: bool = False) -> int: ...
     def write_byte(self, addr: int, value: int, *, fetch: bool = False,
                    mode: int | None = None) -> None: ...
     def poll_interrupt(self) -> tuple[int, int] | None:
@@ -81,6 +83,18 @@ class MemoryInterface(Protocol):
         ...
     def acknowledge_interrupt(self, vector: int) -> None:
         """Tell the bus that the CPU took the interrupt it last granted."""
+        ...
+    def check_stack(self, sp: int) -> None:
+        """SP was decremented: apply the kernel stack limit (cpu/traps.py)."""
+        ...
+    def reset_cpu_registers(self) -> None:
+        """RESET: memory management off, PIRQ and stack limit cleared."""
+        ...
+    def trap_entry(self, vector: int) -> None:
+        """The CPU starts taking a trap or interrupt."""
+        ...
+    def trap_done(self) -> None:
+        """The CPU finished taking it."""
         ...
     def service_dma(self) -> int:
         """NPR cycle stealing at word granularity (§5.5/§6.1): returns the
@@ -120,8 +134,12 @@ def opcode(number: int, caps: str = "BASE", mask: int = 0o177777,
     return register
 
 
-def resolve_operand(state: CPUState, bus: MemoryInterface, operand_halfword: int,
-                    is_source: bool, is_byte: bool) -> int:
+# Operand specifiers (R7), (R7)+ and -(R7): the operand is part of the instruction
+# stream, so split I/D machines take it from I space (§5.7).
+PC_OPERANDS = frozenset((0o17, 0o27, 0o47))
+
+
+def resolve_operand(state: CPUState, bus: MemoryInterface, spec: int, is_byte: bool = False) -> int:
     """
     Evaluate an operand's effective address, applying auto-increment/
     decrement, indexing, and indirection relative to Rn or PC (§5.2).
@@ -130,61 +148,55 @@ def resolve_operand(state: CPUState, bus: MemoryInterface, operand_halfword: int
 
     Returns the effective byte address for modes 1-7, or -1 for mode 0
     (register direct — the caller reads/writes Rn itself). Side effects
-    (register auto-inc/dec) happen here, exactly once per operand specifier;
-    is_source is carried for the M5/M6 I/D-space split (§5.7), where
-    instruction fetch must not touch the D-space map.
+    (register auto-inc/dec) happen here, exactly once per operand specifier,
+    and are recorded so that an aborted instruction can be restarted (MMR1).
     """
-    mode = (operand_halfword & DEC_ADDR_MODE) >> 3   # mode 0-7
-    reg = operand_halfword & DEC_REG_NUM              # register 0-7
-    _ = is_source  # data fetches use D-space on split-I/D machines; the operand
-    # pointer reads below are data reads, the displacement fetch is I-space (§5.7)
+    mode = (spec & DEC_ADDR_MODE) >> 3
+    reg = spec & DEC_REG_NUM
     if mode == 0:
         return -1                                     # operand is in Rn itself
+    regs = state.R
     if mode == 1:                                     # (Rn) register-deferred
-        return state.R[reg]
-    if mode == 2:                                     # (Rn)+ autoincrement
-        addr = state.R[reg]
-        # byte mode steps by 1 — EXCEPT for SP and PC, which always stay
-        # word aligned (mode 2 with R7 is the immediate constant, §5.2)
-        inc = 1 if (is_byte and reg < Reg.SP) else 2
-        state.R[reg] = (addr + inc) & WORD_MASK
-        return addr
-    if mode == 3:                                     # @(Rn)+ autoinc-deferred
-        addr = state.R[reg]
-        state.R[reg] = (addr + 2) & WORD_MASK         # indirection is always a word
-        return bus.read_word(addr)                    # PC special-case: absolute address
-    if mode == 4:                                     # -(Rn) autodecrement (push on SP)
-        dec = 1 if (is_byte and reg < Reg.SP) else 2  # same rule as mode 2
-        addr = (state.R[reg] - dec) & WORD_MASK
-        state.R[reg] = addr
-        return addr
-    if mode == 5:                                     # @-(Rn) autodec-deferred (pop on SP)
-        addr = (state.R[reg] - 2) & WORD_MASK
-        state.R[reg] = addr
-        return bus.read_word(addr)
-    # mode 6/7: X(Rn) index — the displacement word is fetched with (PC)+
-    # from I space (it is part of the instruction stream, §5.7)
-    pc = state.R[Reg.PC]
+        return regs[reg]
+    if mode < 4:                                      # (Rn)+ and @(Rn)+
+        addr = regs[reg]
+        # a byte operand steps by 1 — EXCEPT through SP and PC, which always
+        # stay word aligned (mode 2 with R7 is the immediate constant, §5.2)
+        step = 1 if is_byte and mode == 2 and reg < Reg.SP else 2
+        regs[reg] = (addr + step) & WORD_MASK
+        state.note_register_change(reg, step)
+        return addr if mode == 2 else bus.read_word(addr, fetch=reg == Reg.PC)
+    if mode < 6:                                      # -(Rn) and @-(Rn)
+        step = 1 if is_byte and mode == 4 and reg < Reg.SP else 2
+        addr = (regs[reg] - step) & WORD_MASK
+        regs[reg] = addr
+        state.note_register_change(reg, -step)
+        if reg == Reg.SP and addr < STACK_YELLOW + state.stack_limit:
+            bus.check_stack(addr)
+        return addr if mode == 4 else bus.read_word(addr, fetch=reg == Reg.PC)
+    # X(Rn) and @X(Rn): the index word is part of the instruction stream
+    pc = regs[Reg.PC]
     index = bus.read_word(pc, fetch=True)
-    state.R[Reg.PC] = (pc + 2) & WORD_MASK
-    if index & SIGN_BIT:                              # displacement is a SIGNED word
-        index -= 0o200000
-    base = (state.R[reg] + index) & WORD_MASK         # PC: relative address (§5.2)
-    if mode == 6:
-        return base
-    return bus.read_word(base)                       # mode 7: @X(Rn) index-deferred
+    regs[Reg.PC] = (pc + 2) & WORD_MASK
+    addr = (regs[reg] + index) & WORD_MASK            # PC: relative address (§5.2)
+    return addr if mode == 6 else bus.read_word(addr)
 
 
-def read_op(cpu: CPU, spec: int, ea: int, is_byte: bool) -> int:
+def read_op(cpu: CPU, spec: int, ea: int, is_byte: bool, modify: bool = False) -> int:
     """Read an operand whose EA was produced by resolve_operand (ea == -1
-    means mode 0, register direct; byte ops use the register's low byte)."""
+    means mode 0, register direct; byte ops use the register's low byte).
+    `modify` says that the instruction goes on to write the same operand, so
+    the MMU checks for write access before the read."""
     bus = cpu.bus
     if bus is None:
         raise EmulationError("read_op with no bus attached")
     if ea < 0:
         value = cpu.state.R[spec & DEC_REG_NUM]
         return value & BYTE_MASK if is_byte else value
-    return bus.read_byte(ea) if is_byte else bus.read_word(ea)
+    fetch = spec in PC_OPERANDS
+    if is_byte:
+        return bus.read_byte(ea, fetch=fetch, modify=modify)
+    return bus.read_word(ea, fetch=fetch, modify=modify)
 
 
 def write_op(cpu: CPU, spec: int, ea: int, value: int, is_byte: bool) -> None:
@@ -200,9 +212,9 @@ def write_op(cpu: CPU, spec: int, ea: int, value: int, is_byte: bool) -> None:
         else:
             cpu.state.R[reg] = value & WORD_MASK
     elif is_byte:
-        bus.write_byte(ea, value)
+        bus.write_byte(ea, value, fetch=spec in PC_OPERANDS)
     else:
-        bus.write_word(ea, value)
+        bus.write_word(ea, value, fetch=spec in PC_OPERANDS)
 
 
 class CPU:
@@ -213,7 +225,7 @@ class CPU:
         import pdp11.cpu.instructions  # noqa: F401 — importing registers every handler
         self.profile = profile
         self.clock = clock                  # deterministic scheduler (§5.6)
-        self.state = CPUState(banked=profile.has_mmu)   # per-mode SP on 11/70/94 (§5.1)
+        self.state = CPUState(banked=profile.has_mmu, psw_mask=profile.psw_mask)
         self.bus: MemoryInterface | None = None   # injected by the board (§4.2)
         self.devices: list[BusDevice] = []           # injected: bus-ordered device list
         self.last_op_word: int = 0                   # opcode of the current/last instruction
@@ -230,6 +242,7 @@ class CPU:
         for entries in buckets.values():
             entries.sort(key=lambda e: -bin(e.mask).count("1"))
         self._dispatch: dict[int, list[OpEntry]] = buckets
+        self._handlers: dict[int, Handler] = {}      # opcode word -> handler, filled on use
 
     def _lookup(self, op_word: int) -> OpEntry | None:
         """Two-level decode: nibble bucket (§5.3), then masked patterns.
@@ -261,76 +274,63 @@ class CPU:
         # NPR cycle stealing FIRST — it outranks BR (§6.1). The stolen cycles
         # are the DMA words' bus transfers, already counted in cycles_used.
         bus.service_dma()
-        try:
-            interrupted = interrupts.service(self, bus.poll_interrupt())  # then the BR grant
-        except BusInit:
-            st.halted = True                  # stack or vector unreachable: CPU stops
-            return
-        if interrupted:
+        if st.trap_requests:                  # left over from the last instruction
+            traps.take_requested_trap(self)
+            cost = COSTS[0o00] + bus.cycles_used
+        elif interrupts.service(self, bus.poll_interrupt()):   # then the BR grant
             # interrupt taken between instructions (§5.5): vector fetch cost only
             cost = COSTS[0o00] + bus.cycles_used
         elif st.waiting:
             # WAIT: park until an interrupt outranks the PSW IPL (§5.5); the
             # clock still advances one cycle so scheduled events can fire.
+            if st.psw.value & PSW.T:
+                st.trap_requests |= TRAP_TRC
             cost = 1 + bus.cycles_used
         else:
-            instr_addr = st.R[Reg.PC]
-            self.last_instr_addr = instr_addr
+            pc = st.R[Reg.PC]
+            self.last_instr_addr = pc
+            st.instruction_pc = pc
+            st.register_changes = 0
+            trace = st.psw.value & PSW.T      # T set when the instruction starts
             op_word = 0
-            trapped = False
             try:
-                op_word = self.fetch_word()   # increments PC by 2, per handbook
+                op_word = bus.read_word(pc, fetch=True)
+                st.R[Reg.PC] = (pc + 2) & WORD_MASK
                 self.last_op_word = op_word   # handlers decode byte/group from it
                 self.op_trace.append(op_word)  # §18.3 crash-dump trace
-                entry = self._lookup(op_word)
-                if entry is None:
-                    # Reserved opcode -> trap through 000010.
-                    traps.reserved_instruction(self)
-                    trapped = True
-                elif entry.caps != "BASE" and not self.profile.has(CpuCap[entry.caps]):
-                    # option not fitted: reserved, vector 000010 (§5.4)
-                    traps.reserved_instruction(self)
-                    trapped = True
-                else:
-                    entry.fn(self)
+                handler = self._handlers.get(op_word)
+                if handler is None:
+                    handler = self._decode(op_word)
+                handler(self)
             except BusInit as exc:
-                # bus timeout / MMU page fault (§5.5): the machine layer catches
-                # the hardware signal here. MMUAbort carries its own vector
-                # (000250 when MMR0 TENB is set, else 000004 — cpu/mmu.py).
-                try:
-                    if isinstance(exc, MMUAbort) and exc.vector != 0o000004:
-                        traps.trap(self, exc.vector)
-                    else:
-                        traps.bus_error(self)
-                except BusInit:
-                    # double fault: the vector fetch/stack push faulted too —
-                    # the real 11/70 stops the CPU here (§22.4)
-                    st.halted = True
-                trapped = True
-            if not trapped and not st.halted and st.psw.get(PSW.T) \
-                    and op_word != OP_RTT:            # RTT defers the trace by one
-                traps.trap(self, traps.VECTOR_TRACE)   # T-bit: trace after instruction
+                self.abort(exc)
+            if trace:
+                st.trap_requests |= TRAP_TRC
+            if st.trap_requests:
+                traps.take_requested_trap(self)
             cost = COSTS.get(op_word >> 12, COSTS[0o00]) + bus.cycles_used
         for event in self.clock.advance(cost):         # drain due device events (§5.6)
             event()
+
+    def abort(self, exc: BusInit) -> None:
+        """An access failed (§5.5): the instruction stops where it is, and the
+        matching trap follows."""
+        self.state.trap_requests |= exc.request
+        self.state.cpu_error |= exc.cpu_error
+
+    def _decode(self, op_word: int) -> Handler:
+        """The handler for an opcode on this machine, remembered for next time.
+        Unknown opcodes and options that are not fitted are reserved (§5.4)."""
+        entry = self._lookup(op_word)
+        if entry is None or (entry.caps != "BASE" and not self.profile.has(CpuCap[entry.caps])):
+            handler: Handler = traps.reserved_instruction
+        else:
+            handler = entry.fn
+        self._handlers[op_word] = handler
+        return handler
 
     def power_fail_trap(self) -> None:
         """The --powerfail/--powerrestore injection event (§5.5): a bound
         method so the scheduler queue stays serializable for snapshots (§15)
         — scheduled via clock.schedule(cycles, cpu.power_fail_trap)."""
         traps.power_fail(self)
-
-    def fetch_word(self) -> int:
-        """
-        Read one instruction word and advance PC. On real hardware this is
-        a normal read at (PC)+ auto-increment; with split I/D space (M5,
-        §5.7) instruction fetches go through the I-space map — `fetch=True`
-        is the single flag the board keys on, and this method is the single
-        place that sets it.
-        """
-        st = self.state
-        if self.bus is None:
-            raise EmulationError("CPU has no bus: the board must inject MemoryInterface")
-        addr = st.R[Reg.PC]
-        st.R[Reg.PC] = (addr + 2) & WORD_MASK   # PC increments by 2 (word), 16-bit wrap
-        return self.bus.read_word(addr, fetch=True)

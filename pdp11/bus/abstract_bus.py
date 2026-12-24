@@ -16,6 +16,8 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from typing import Any, Protocol
 
+from pdp11.cpu.trap_requests import TRAP_NXM
+
 
 class DMAHost(Protocol):
     """The bus face a DMA-capable device drives its transfers through
@@ -31,9 +33,16 @@ class DMAHost(Protocol):
 
 
 class BusInit(Exception):
-    """Raised inside a device read/write to trigger a bus timeout (§5.5 –
-    the memory/Unibus layer routes this; devices themselves never call
-    the trap vector directly, they raise and the bus takes care of it)."""
+    """Nothing answered a bus access, or the access was not allowed (§5.5).
+    Devices and memory raise it; CPU.step turns it into a trap. `request` is the
+    trap to take and `cpu_error` the CPU error register bit to set (both from
+    cpu/trap_requests.py)."""
+
+    def __init__(self, message: str = "", *, request: int = TRAP_NXM,
+                 cpu_error: int = 0) -> None:
+        super().__init__(message)
+        self.request = request
+        self.cpu_error = cpu_error
 
 
 class BusDevice(ABC):

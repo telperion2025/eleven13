@@ -14,6 +14,7 @@ read/write masks are the device's responsibility, never the page's.
 from __future__ import annotations
 
 from pdp11.bus.abstract_bus import BusDevice, BusInit
+from pdp11.cpu.trap_requests import CPUERR_IO_TIMEOUT
 
 
 class IOPPage:  # (name kept short; "page" is the DEC term, not VM paging)
@@ -28,7 +29,7 @@ class IOPPage:  # (name kept short; "page" is the DEC term, not VM paging)
         self._base: int = iopage_base
         # owner_ranges: sorted list of (start, size, device) — built at attach
         self._ranges: list[tuple[int, int, BusDevice]] = []
-        self._map: dict[int, BusDevice] = {}  # byte offset -> device
+        self._owner: dict[int, tuple[BusDevice, int]] = {}  # address -> (device, offset)
 
     def attach(self, address: int, device: BusDevice) -> None:
         """
@@ -42,7 +43,8 @@ class IOPPage:  # (name kept short; "page" is the DEC term, not VM paging)
             if start_off < hi and end_off > lo:  # interval overlap
                 raise ValueError(f"bus window overlap at octal {oct(address)}")
         self._ranges.append((start_off, device.window_size, device))
-        self._map[start_off] = device  # simple offset->device routing map
+        for offset in range(device.window_size):
+            self._owner[address + offset] = (device, offset)
 
     def windows(self) -> list[tuple[int, BusDevice]]:
         """All attached (address, device) windows in attach order — the
@@ -54,16 +56,15 @@ class IOPPage:  # (name kept short; "page" is the DEC term, not VM paging)
         """Map a physical address to (device, offset-in-window).
         Raises BusInit on a window miss — the machine's bus_error_model
         (§5.5) decides what happens next; this layer only signals."""
-        off = addr - self._base
-        for start, size, dev in self._ranges:
-            if start <= off < start + size:
-                return dev, off - start
-        raise BusInit(f"unassigned I/O address octal {oct(addr)}")
+        owner = self._owner.get(addr)
+        if owner is None:
+            raise BusInit(f"unassigned I/O address octal {oct(addr)}",
+                          cpu_error=CPUERR_IO_TIMEOUT)
+        return owner
 
     def is_assigned(self, addr: int) -> bool:
         """True when a device window covers physical address `addr`."""
-        off = addr - self._base
-        return any(start <= off < start + size for start, size, _ in self._ranges)
+        return addr in self._owner
 
     # -- bus facade ---------------------------------------------------------
     def read_word(self, addr: int) -> int:
