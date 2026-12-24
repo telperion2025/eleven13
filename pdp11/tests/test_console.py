@@ -178,12 +178,12 @@ def test_rk05_boot_block_end_to_end(tmp_path):
         0o1000: [0o012737, 0o177400, 0o177406],  # MOV #-256,@#RKWC   (RKWC=177400)
         0o1006: [0o012737, 0o004000, 0o177410],  # MOV #0o4000,@#RKBA (buffer)
         0o1014: [0o005037, 0o177412],            # CLR @#RKDA         (cyl0 surf0 sect0)
-        0o1020: [0o012737, 0o000111, 0o177404],  # MOV #READ|IE|GO,@#RKCS
-        0o1026: [0o032737, 0o000200, 0o177404],  # poll: BIT #DONE,@#RKCS (src mode 2, dst mode 3)
-        0o1034: [0o001774],                      # BEQ 0o1026 (disp -4 words)
-        0o1036: [0o000000],                      # HALT
+        0o1020: [0o012737, 0o000105, 0o177404],  # MOV #READ|IE|GO,@#RKCS
+        0o1026: [0o005737, 0o002000],            # poll: TST @#0o2000 (the handler's flag)
+        0o1032: [0o001775],                      # BEQ 0o1026 (disp -3 words)
+        0o1034: [0o000000],                      # HALT
         0o1100: [0o012737, 0o000001, 0o002000],  # handler: MOV #1,@#0o2000 (flag)
-        0o1106: [0o012737, 0o000010, 0o177404],  # MOV #READ,@#RKCS (clear IE)
+        0o1106: [0o012737, 0o000004, 0o177404],  # MOV #READ,@#RKCS (clear IE)
         0o1114: [0o000002],                      # RTI
         0o0220: [0o001100],                      # vector 220 -> handler 0o1100
         0o0222: [0o000240],                      #   new PSW: IPL 5

@@ -151,14 +151,14 @@ def test_fdiv_by_zero_traps_244_and_keeps_state():
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o2000             # trapped through 000244
     # the trap loads the vector's PSW, so V/N/C are checked on the PUSHED PSW
-    pushed = board.ram.read_word(0o17772)
+    pushed = board.ram.read_word(0o17774)
     assert pushed & (PSW.V | PSW.N | PSW.C) == PSW.V | PSW.N | PSW.C
     assert not pushed & PSW.Z
     assert get_f(board, 0o1004) == 1.0                # result NOT stored
     assert cpu.state.R[Reg.R5] == 0o1000              # stack NOT popped
     assert cpu.state.fp.fec == 0                      # SIMH fis11: FEC stays 0
     assert cpu.state.R[Reg.SP] == 0o17772             # PC+PSW pushed
-    assert board.ram.read_word(0o17774) == 0o100      # saved PC = FIS instruction
+    assert board.ram.read_word(0o17772) == 0o102      # saved PC = past the FIS instruction
 
 
 def test_fdiv_by_negative_zero_also_traps():
@@ -166,7 +166,7 @@ def test_fdiv_by_negative_zero_also_traps():
     arm_vector(board, 0o244, 0o2000)
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o2000
-    pushed = board.ram.read_word(0o17772)
+    pushed = board.ram.read_word(0o17774)
     assert pushed & (PSW.V | PSW.C) == PSW.V | PSW.C
 
 
@@ -175,7 +175,7 @@ def test_fadd_overflow_traps_244():
     arm_vector(board, 0o244, 0o2000)
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o2000
-    pushed = board.ram.read_word(0o17772)
+    pushed = board.ram.read_word(0o17774)
     assert pushed & PSW.V and not pushed & (PSW.N | PSW.C)
     assert cpu.state.fp.fec == FEC_OVFLO
     assert get_f(board, 0o1004) == FLT_MAX            # accumulator unchanged
@@ -187,7 +187,7 @@ def test_fdiv_underflow_traps_244():
     arm_vector(board, 0o244, 0o2000)
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o2000
-    pushed = board.ram.read_word(0o17772)
+    pushed = board.ram.read_word(0o17774)
     assert pushed & (PSW.V | PSW.N) == PSW.V | PSW.N  # SIMH fis11: UNFLO -> V=N=1
     assert cpu.state.fp.fec == FEC_UNFLO
     assert get_f(board, 0o1004) == FLT_MIN_NORMAL

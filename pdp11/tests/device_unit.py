@@ -23,9 +23,18 @@ import pytest
 
 from pdp11.board import SystemBoard
 from pdp11.bus.abstract_bus import BusDevice
+from pdp11.bus.unibus import Unibus
 from pdp11.config.profiles import PROFILES
 from pdp11.devices import dz11, kw11l, rk11_rk05, rx11
-from pdp11.devices.dl11 import BR_LEVEL, DL11, DONE, IE, VECTOR_RX, VECTOR_TX
+from pdp11.devices.dl11 import (
+    BR_LEVEL,
+    DL11,
+    DONE,
+    IE,
+    INPUT_POLL_CYCLES,
+    VECTOR_RX,
+    VECTOR_TX,
+)
 from pdp11.disk_images.container import RK05_SECTOR, open_rk05, open_rx01, rk05_sector_address
 from pdp11.graphics.render_backend import RenderBackend
 from pdp11.graphics.terminal import ConsoleTerminal
@@ -83,7 +92,7 @@ def test_dl11_transmit_path_and_interrupt():
 def test_dl11_receive_path_and_interrupt():
     dl, clock, _b = make_dl11(b"B")
     dl.write_word(0, IE)                                 # RCVSTAT: enable RX interrupt
-    drain(clock, 0o310 + 1)                              # one input pump period
+    drain(clock, INPUT_POLL_CYCLES + 1)                              # one input pump period
     assert dl.read_word(0) & DONE                        # DONE set by pump
     assert dl.interrupt_pending() == (VECTOR_RX, BR_LEVEL)
     assert dl.read_word(2) == ord("B")                   # RCVBUF returns the byte
@@ -96,7 +105,7 @@ def test_dl11_byte_access_either_half():
     drain(clock, 0o1000 + 1)
     assert backend.output == [ord("Z")]
     dl2, clock2, _ = make_dl11(b"Q")
-    drain(clock2, 0o310 + 1)
+    drain(clock2, INPUT_POLL_CYCLES + 1)
     assert dl2.read_byte(2) == ord("Q")                  # RCVBUF via byte read
     assert dl2.read_byte(3) == 0                         # high half of RCVBUF
 
@@ -126,7 +135,7 @@ def test_dl11_prng_seeded_transfer_loop():
     assert backend.output == sent
     got = []
     for _b in received:
-        drain(clock, 0o310 + 1)                    # pump period: load next byte
+        drain(clock, INPUT_POLL_CYCLES + 1)                    # pump period: load next byte
         got.append(dl.read_word(2))                # RCVBUF read clears DONE
     assert got == received
 
@@ -139,28 +148,35 @@ def make_kw11l() -> tuple[kw11l.KW11L, SystemClock]:
     return kw11l.KW11L(clock), clock
 
 
-def test_kw11l_tick_sets_done_and_read_clears_it():
+def test_kw11l_tick_sets_done_and_writing_zero_clears_it():
     kw, clock = make_kw11l()
+    kw.write_word(0, 0)                                      # power-up leaves DONE set
     assert kw.read_word(0) == 0                              # LKS: no DONE, no IE
     assert kw.interrupt_pending() is None
     drain(clock, kw11l.TICK_CYCLES + 1)                      # one 60 Hz tick fires
     assert kw.ticks == 1
     assert kw.read_word(0) & kw11l.DONE                      # DONE set...
-    assert kw.read_word(0) & kw11l.DONE == 0                 # ...reading LKS clears it
+    assert kw.read_word(0) & kw11l.DONE                      # ...and reading leaves it set
+    kw.write_word(0, 0)
+    assert kw.read_word(0) & kw11l.DONE == 0                 # only a write clears it
     drain(clock, kw11l.TICK_CYCLES)
     assert kw.ticks == 2
     drain(clock, kw11l.TICK_CYCLES)
     assert kw.ticks == 3                                     # self-rescheduling
 
 
-def test_kw11l_interrupt_vector_104_br6():
+def test_kw11l_interrupts_once_per_tick_at_vector_100_br6():
     kw, clock = make_kw11l()
-    kw.write_word(0, kw11l.IE)                               # set IE in LKS
-    assert kw.interrupt_pending() is None                    # DONE still clear
+    bus = Unibus(18)
+    bus.attach(kw)
+    kw.write_word(0, kw11l.IE)                               # set IE in LKS, clear DONE
+    assert bus.grant_interrupt() is None
     drain(clock, kw11l.TICK_CYCLES + 1)
-    assert kw.interrupt_pending() == (0o000104, 6)           # vector 104, BR6
-    kw.read_word(0)                                          # clear DONE
-    assert kw.interrupt_pending() is None                    # request drops
+    assert bus.grant_interrupt() == (0o000100, 6)            # vector 100, BR6
+    bus.acknowledge_interrupt(0o000100)
+    assert bus.grant_interrupt() is None                     # one interrupt per tick...
+    drain(clock, kw11l.TICK_CYCLES)
+    assert bus.grant_interrupt() == (0o000100, 6)            # ...without software clearing DONE
 
 
 def test_kw11l_byte_access_and_serialize():
@@ -222,7 +238,7 @@ def test_rk11_reset_and_register_file(tmp_path):
     rk, board, _clock = make_rk11(tmp_path)
     assert rk.window_size == 0o20 and isinstance(rk, BusDevice)
     assert board.read_word(0o177404) & rk11_rk05.RKCS_DONE    # RKCS: DONE at reset
-    assert board.read_word(0o177400) & rk11_rk05.RKDS_DRY     # RKDS: pack loaded
+    assert board.read_word(0o177400) & rk11_rk05.RKDS_READY   # RKDS: pack loaded
     board.write_word(0o177406, 0o177400)                      # RKWC = -256
     board.write_word(0o177410, 0o004000)                      # RKBA
     board.write_word(0o177412, 0o000120)                      # RKDA: cyl 5
@@ -314,23 +330,25 @@ def test_rk11_multisector_auto_increment_and_partial(tmp_path):
 
 
 def test_rk11_error_paths(tmp_path):
-    # no pack loaded: data command -> RKER NO_PACK, RKCS ERROR|DONE
+    # no pack loaded: data command -> RKER NXD, RKCS ERROR|DONE
     clock = SystemClock()
     board = SystemBoard(PROFILES["11/20"], clock)
     rk = rk11_rk05.RK11(clock, board, rk11_rk05.RK05(None))
     board.attach_device(rk11_rk05.RK11_BASE, rk)
-    assert board.read_word(0o177400) & rk11_rk05.RKDS_DRY == 0   # no DRY
+    assert board.read_word(0o177400) & rk11_rk05.RKDS_READY == 0
     board.write_word(0o177412, 0)
     board.write_word(0o177404, (rk11_rk05.FCT_READ << 1) | rk11_rk05.RKCS_GO)
     assert board.read_word(0o177404) & rk11_rk05.RKCS_ERROR
-    assert board.read_word(0o177402) & rk11_rk05.RKER_NO_PACK
-    assert board.read_word(0o177402) == 0                  # RKER read cleared it
+    assert board.read_word(0o177402) & rk11_rk05.RKER_NXD
+    assert board.read_word(0o177402) & rk11_rk05.RKER_NXD  # RKER reads don't clear it
+    board.write_word(0o177404, rk11_rk05.RKCS_GO)          # control reset does
+    assert board.read_word(0o177402) == 0
     # bad address: cylinder out of range
     rk2, board2, _ = make_rk11(tmp_path)
-    board2.write_word(0o177412, 0o77760)                   # cyl 0o777
+    board2.write_word(0o177412, 0o17760)                   # cyl 0o377
     board2.write_word(0o177404, (rk11_rk05.FCT_READ << 1) | rk11_rk05.RKCS_GO)
     assert board2.read_word(0o177404) & rk11_rk05.RKCS_ERROR
-    assert board2.read_word(0o177402) & rk11_rk05.RKER_BAD_ADDR
+    assert board2.read_word(0o177402) & rk11_rk05.RKER_NXC
 
 
 def test_rk11_serialize_roundtrip(tmp_path):

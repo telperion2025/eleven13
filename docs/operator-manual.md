@@ -21,7 +21,8 @@ distinct from the HALT state. Assembled by the profile, never hard-coded.
 four profiles can run real DEC 173000-series boot code (XXDP boot, TU tape
 boot, RP/RM disk boot ROMs). Without it the emulator falls back to a
 simplified built-in bootstrap, clearly documented as **non-authentic**
-(spec §13).
+(spec §13). `--boot {rx,rk,rl,rp}` needs no PROM: it loads the boot block of
+that disk itself, on all four machines.
 
 ## 2. Console switch / front-panel semantics
 
@@ -74,10 +75,10 @@ images for the ROM-boot machines.
 
 | Machine | Boot target | Image |
 |---|---|---|
-| 11/03 | RT-11 | RX01 image (§11.2) |
-| 11/20 | RT-11 | RK05 image (§11.3) |
+| 11/03 | RT-11 | RX01 (`--disk F --boot rx`), RK05 (`--rk F --boot rk`) or RL02 (`--rl F --boot rl`) |
+| 11/20 | RT-11 | RK05 (`--rk F --boot rk`) |
 | 11/70 | RSTS/E or RSX-11M | RP06 via RH70/Massbus at 176700 (M5 driver done: `--disk rp06.dsk`), MMU across kernel/supervisor/user (§11.4); a real RSTS/RSX RP06 image awaits the operator (§22.1) |
-| 11/94 | RT-11 | RX01 image (§11.2) |
+| 11/94 | RT-11 | RX01 (`--disk F --boot rx`) or RL02 (`--rl F --boot rl`) |
 
 Disk/tape images are read from the SIMH-compatible containers of spec §16
 (RK05 raw 512-byte sectors; RX01 raw 128-byte sectors; RP06/RP07 raw with

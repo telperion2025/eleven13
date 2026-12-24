@@ -7,7 +7,7 @@ Launch with `eleven13 --gui` (no other flags needed). The window opens on a
 **setup form** where every option is chosen in the GUI:
 
 - machine (11/03, 11/20, 11/70, 11/94) — pre-selected if --machine was given
-- RAM size (octal words), disk/RL/tape/paper-tape images (browse + add,
+- RAM size (octal words), disk/RK/RL/tape/paper-tape images (browse + add,
   repeatable), boot ROM, snapshot save/restore files
 - checkboxes: --throttle, --debug, --vt11; power-fail/restore cycle entries
 
@@ -46,6 +46,7 @@ from typing import TYPE_CHECKING
 
 from pdp11.board import SystemBoard
 from pdp11.config.profiles import PROFILES, CpuCap, MachineProfile
+from pdp11.control.boot import BOOT_DEVICES
 from pdp11.errors import EmulationError
 from pdp11.graphics.render_backend import RenderBackend
 from pdp11.graphics.terminal import ConsoleTerminal
@@ -55,6 +56,7 @@ if TYPE_CHECKING:  # pragma: no cover — typing only
 
 BREAK_BYTE = 0o003  # Ctrl-C / BREAK key (§13)
 RECENT_PLACEHOLDER = "Recent…"
+NO_BOOT = "(no: power-on default)"
 
 
 def gui_available() -> bool:
@@ -90,16 +92,16 @@ Extended debugger (`dbg>` prompt, --debug) — an ODT superset:
 BOOT_HELP = {
     "11/03": """\
 Power-on: CPU starts at 173000 (boot ROM). With an RX01 image attached
-(256256-byte .img) the RX11 boot path loads RT-11 — watch the console for
-the RT-11 banner. Press BREAK (or Ctrl-C in the input line) to drop into
-ODT; `G 173000` resumes the boot ROM.
+(256256-byte .img), an RK05 or an RL01/02, pick "Boot from" (--boot) in the
+setup form to start RT-11 directly. Press BREAK (or Ctrl-C in the input line)
+to drop into ODT; `G 173000` resumes the boot ROM.
 """,
     "11/20": """\
 Power-on: NO boot ROM — CPU starts at 000000 with RAM clear, exactly like
-the real KD11-B. Either toggle in a bootstrap by hand (see ODT deposit
-below) or attach a raw RK05 image (exactly 2498048 bytes; a missing file
-becomes a blank pack) and Go from its boot block. `G` alone runs the HALT
-(000000) already at 000000, which just returns you to `@`.
+the real KD11-B. Either attach an RK05 image and pick "Boot from: rk"
+(--boot rk) in the setup form, or toggle in a bootstrap by hand (see ODT
+deposit below). `G` alone runs the HALT (000000) already at 000000, which
+just returns you to `@`.
 """,
     "11/70": """\
 Power-on: built-in bootstrap at 173000 (non-authentic — supply a real M9312
@@ -138,9 +140,11 @@ def instructions_for(profile: MachineProfile, args: Namespace) -> str:
     lines.append("   if one was set in the setup form, §15).")
     lines.append("")
     media: list[str] = []
-    for flag in ("disk", "rl", "tape", "papertape"):
+    for flag in ("disk", "rk", "rl", "tape", "papertape"):
         for p in (getattr(args, flag, None) or []):
             media.append(f"  --{flag} {p}")
+    if getattr(args, "boot", None):
+        media.append(f"  --boot {args.boot} (boots straight from that disk)")
     if getattr(args, "bootrom", None):
         media.append(f"  --bootrom {args.bootrom}")
     if media:
@@ -184,8 +188,10 @@ def instructions_for(profile: MachineProfile, args: Namespace) -> str:
 
 
 def setup_to_argv(*, machine: str, memory: str = "", disks: list[str] | None = None,
-                  rls: list[str] | None = None, tapes: list[str] | None = None,
+                  rks: list[str] | None = None, rls: list[str] | None = None,
+                  tapes: list[str] | None = None,
                   paper_tapes: list[str] | None = None, bootrom: str = "",
+                  boot: str = "",
                   throttle: bool = False, debug: bool = False, vt11: bool = False,
                   save: str = "", restore: str = "",
                   powerfail: tuple[bool, str] = (False, ""),
@@ -199,6 +205,8 @@ def setup_to_argv(*, machine: str, memory: str = "", disks: list[str] | None = N
         argv += ["--memory", memory.strip()]
     for d in disks or []:
         argv += ["--disk", d]
+    for k in rks or []:
+        argv += ["--rk", k]
     for r in rls or []:
         argv += ["--rl", r]
     for t in tapes or []:
@@ -207,6 +215,8 @@ def setup_to_argv(*, machine: str, memory: str = "", disks: list[str] | None = N
         argv += ["--papertape", p]
     if bootrom.strip():
         argv += ["--bootrom", bootrom.strip()]
+    if boot:
+        argv += ["--boot", boot]
     if save.strip():
         argv += ["--save", save.strip()]
     if restore.strip():
@@ -377,9 +387,10 @@ def run_gui(args: Namespace) -> int:
         return lb
 
     disk_lb = media_row(3, "Disk images (--disk):", args.disk)
-    rl_lb = media_row(4, "RL01/RL02 images (--rl):", args.rl)
-    tape_lb = media_row(5, "Magtapes .tap (--tape):", args.tape)
-    pt_lb = media_row(6, "Paper tapes .pt (--papertape):", args.papertape)
+    rk_lb = media_row(4, "RK05 images, any length (--rk):", args.rk)
+    rl_lb = media_row(5, "RL01/RL02 images (--rl):", args.rl)
+    tape_lb = media_row(6, "Magtapes .tap (--tape):", args.tape)
+    pt_lb = media_row(7, "Paper tapes .pt (--papertape):", args.papertape)
 
     def add_to(lb: tk.Listbox, title: str) -> None:
         path = filedialog.askopenfilename(title=title)
@@ -404,7 +415,7 @@ def run_gui(args: Namespace) -> int:
         return handler
 
     recent_paths = load_recent()
-    for row, lb in ((3, disk_lb), (4, rl_lb), (5, tape_lb), (6, pt_lb)):
+    for row, lb in ((3, disk_lb), (4, rk_lb), (5, rl_lb), (6, tape_lb), (7, pt_lb)):
         tk.Button(form, text="Browse…", command=partial(add_to, lb, "attach image")).grid(
             row=row, column=3, sticky=tk.W)
         tk.Button(form, text="Remove", command=partial(remove_from, lb)).grid(
@@ -415,29 +426,34 @@ def run_gui(args: Namespace) -> int:
         rvar.trace_add("write", recent_handler(lb, rvar))  # type: ignore[arg-type]
 
     bootrom_var = tk.StringVar(value=args.bootrom or "")
-    tk.Label(form, text="Boot ROM (M9312, --bootrom):").grid(row=7, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=bootrom_var, width=40).grid(row=7, column=1, columnspan=2,
+    tk.Label(form, text="Boot ROM (M9312, --bootrom):").grid(row=8, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=bootrom_var, width=40).grid(row=8, column=1, columnspan=2,
                                                              sticky=tk.W)
     tk.Button(form, text="Browse…",
               command=lambda: bootrom_var.set(
                   filedialog.askopenfilename(title="boot PROM image") or bootrom_var.get())
-              ).grid(row=7, column=3, sticky=tk.W)
+              ).grid(row=8, column=3, sticky=tk.W)
+
+    boot_var = tk.StringVar(value=args.boot or NO_BOOT)
+    tk.Label(form, text="Boot from (--boot):").grid(row=9, column=0, sticky=tk.W)
+    tk.OptionMenu(form, boot_var, NO_BOOT, *BOOT_DEVICES).grid(row=9, column=1, sticky=tk.W)
 
     save_var = tk.StringVar(value=args.save or "")
     restore_var = tk.StringVar(value=args.restore or "")
-    tk.Label(form, text="Snapshot save (--save):").grid(row=8, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=save_var, width=40).grid(row=8, column=1, columnspan=2, sticky=tk.W)
+    tk.Label(form, text="Snapshot save (--save):").grid(row=10, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=save_var, width=40).grid(row=10, column=1, columnspan=2,
+                                                          sticky=tk.W)
     tk.Button(form, text="Browse…",
               command=lambda: save_var.set(
                   filedialog.asksaveasfilename(title="snapshot file") or save_var.get())
-              ).grid(row=8, column=3, sticky=tk.W)
-    tk.Label(form, text="Snapshot restore (--restore):").grid(row=9, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=restore_var, width=40).grid(row=9, column=1, columnspan=2,
+              ).grid(row=10, column=3, sticky=tk.W)
+    tk.Label(form, text="Snapshot restore (--restore):").grid(row=11, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=restore_var, width=40).grid(row=11, column=1, columnspan=2,
                                                             sticky=tk.W)
     tk.Button(form, text="Browse…",
               command=lambda: restore_var.set(
                   filedialog.askopenfilename(title="snapshot file") or restore_var.get())
-              ).grid(row=9, column=3, sticky=tk.W)
+              ).grid(row=11, column=3, sticky=tk.W)
 
     throttle_var = tk.BooleanVar(value=args.throttle)
     debug_var = tk.BooleanVar(value=args.debug)
@@ -445,18 +461,18 @@ def run_gui(args: Namespace) -> int:
     for col, (var, label) in enumerate(((throttle_var, "--throttle (real speed)"),
                                         (debug_var, "--debug (debugger shell)"),
                                         (vt11_var, "--vt11 (vector display)"))):
-        tk.Checkbutton(form, text=label, variable=var).grid(row=10, column=col, sticky=tk.W)
+        tk.Checkbutton(form, text=label, variable=var).grid(row=12, column=col, sticky=tk.W)
 
     pf_on = tk.BooleanVar(value=args.powerfail is not None)
     pf_var = tk.StringVar(value="" if args.powerfail is None else f"{args.powerfail:o}")
     pr_on = tk.BooleanVar(value=args.powerrestore is not None)
     pr_var = tk.StringVar(value="" if args.powerrestore is None else f"{args.powerrestore:o}")
     tk.Checkbutton(form, text="--powerfail at octal cycles (vector 000024):", variable=pf_on).grid(
-        row=11, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=pf_var, width=12).grid(row=11, column=1, sticky=tk.W)
+        row=13, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=pf_var, width=12).grid(row=13, column=1, sticky=tk.W)
     tk.Checkbutton(form, text="--powerrestore at octal cycles:", variable=pr_on).grid(
-        row=12, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=pr_var, width=12).grid(row=12, column=1, sticky=tk.W)
+        row=14, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=pr_var, width=12).grid(row=14, column=1, sticky=tk.W)
 
     # ------------------------- session view --------------------------------
     session = tk.Frame(root)
@@ -524,13 +540,16 @@ def run_gui(args: Namespace) -> int:
     def start() -> None:
         argv = setup_to_argv(
             machine=machine_var.get(), memory=memory_var.get(),
-            disks=list(disk_lb.get(0, tk.END)), rls=list(rl_lb.get(0, tk.END)),
+            disks=list(disk_lb.get(0, tk.END)), rks=list(rk_lb.get(0, tk.END)),
+            rls=list(rl_lb.get(0, tk.END)),
             tapes=list(tape_lb.get(0, tk.END)), paper_tapes=list(pt_lb.get(0, tk.END)),
-            bootrom=bootrom_var.get(), throttle=throttle_var.get(), debug=debug_var.get(),
+            bootrom=bootrom_var.get(),
+            boot="" if boot_var.get() == NO_BOOT else boot_var.get(),
+            throttle=throttle_var.get(), debug=debug_var.get(),
             vt11=vt11_var.get(), save=save_var.get(), restore=restore_var.get(),
             powerfail=(pf_on.get(), pf_var.get()), powerrestore=(pr_on.get(), pr_var.get()))
         sargs = build_arg_parser().parse_args(argv)
-        for media in (sargs.disk or []) + (sargs.rl or []) + (sargs.tape or []) \
+        for media in (sargs.disk or []) + (sargs.rk or []) + (sargs.rl or []) + (sargs.tape or []) \
                 + (sargs.papertape or []) + ([sargs.bootrom] if sargs.bootrom else []):
             add_recent(media)
         sargs.gui = False                      # we are already inside the GUI

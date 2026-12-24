@@ -147,7 +147,7 @@ def test_cpu_page_fault_traps_to_250_with_tenb():
     assert board.mmu.mmr2 == 0o040000                        # faulting VA recorded
     assert board.mmu.mmr0 & MMR0_NR
     sp = cpu.state.R[Reg.SP]
-    assert board.ram.read_word(sp + 2) == 0o000100           # pushed old PC
+    assert board.ram.read_word(sp) == 0o000104               # pushed old PC
     cpu.step()
     assert cpu.state.halted and cpu.state.R[Reg.PC] == 0o1002
 
@@ -198,11 +198,11 @@ def test_spl_sets_ipl_1170_noop_1120():
 
 
 def test_mtps_mfps_byte():
-    cpu, _ = make_machine("11/70", program=[0o106400, 0o106701], pc=0o100)  # MTPS R0 ; MFPS R1
+    cpu, _ = make_machine("11/94", program=[0o106400, 0o106701], pc=0o100)  # MTPS R0 ; MFPS R1
     cpu.state.R[0] = 0o000252
     step_n(cpu, 2)
-    assert cpu.state.psw.value & 0o377 == 0o252
-    assert cpu.state.R[1] == 0o252
+    assert cpu.state.psw.value & 0o377 == 0o250             # MFPS clears V
+    assert cpu.state.R[1] == 0o177652                        # MFPS sign-extends
 
 
 def test_mark_frame():
@@ -226,7 +226,7 @@ def test_mfpi_reads_previous_mode_space():
     board.ram.write_word(0o202000, 0o777)                    # user I-space VA 0o2000
     cpu.state.psw.value = 0o030000                           # previous mode = user
     cpu.step()                                               # MFPI @#0o2000
-    assert board.ram.read_word(0o2000) == 0o777              # landed in current (kernel) space
+    assert board.ram.read_word(cpu.state.R[Reg.SP]) == 0o777 # pushed on the kernel stack
     assert board.ram.read_word(0o202000) == 0o777            # previous-space source untouched
 
 

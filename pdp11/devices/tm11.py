@@ -51,7 +51,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from pdp11.bus.abstract_bus import BusDevice, DMAHost
+from pdp11.bus.abstract_bus import BusDevice, BusInit, DMAHost
 from pdp11.disk_images.container import TapImage
 from pdp11.system_clock import SystemClock
 
@@ -384,12 +384,18 @@ class TM11(BusDevice):
     def tick(self) -> None:
         """Move ONE byte through the bus (one stolen cycle): reads push
         tape -> memory, writes pull memory -> tape."""
-        if self._state == READ_STREAM:
-            self._bus.write_byte(self._xma, self._buf[self._buf_pos])
-            self._buf_pos += 1
-        elif self._state == WRITE_STREAM:
-            self._buf.append(self._bus.read_byte(self._xma))
-        else:
+        try:
+            if self._state == READ_STREAM:
+                self._bus.write_byte(self._xma, self._buf[self._buf_pos])
+                self._buf_pos += 1
+            elif self._state == WRITE_STREAM:
+                self._buf.append(self._bus.read_byte(self._xma))
+            else:
+                return
+        except BusInit:                       # DMA ran into nonexistent memory
+            self.mts |= STA_NXM
+            self.mtc |= MTC_ERR
+            self._done()
             return
         self._xma = (self._xma + 1) & 0o777777
         self._remaining -= 1

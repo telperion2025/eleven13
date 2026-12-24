@@ -27,12 +27,14 @@ eleven13 --gui                               # GUI only: everything chosen in th
 | `--machine {11/03,11/20,11/70,11/94}` | Selects the emulated model. Deliberately no default (spec §4.1); **required unless `--gui` is given** — in the GUI the machine is picked in the setup form. | M1 |
 | `--memory OCT_WORDS` | RAM size in **octal** words, overriding the profile ceiling. | M1 (parsed) |
 | `--disk IMAGE` | Attach a disk image; format auto-detected from file size per spec §16 (repeatable). Dispatched by container: RK05-sized → RK11 at 177400, RX01-sized → RX11 at 177170, RP06/RP07-sized (512-byte sectors) → RH70 at 176700 on the 11/70 (Massbus). | M3/M4/M5 |
+| `--rk IMAGE` | Attach an RK05 image of any length up to a full pack (repeatable). Short images, such as `images/RTV4RK.00`, are zero-padded in memory. | |
 | `--rl IMAGE` | Attach an RL01/RL02 image to the RL11 at 174400 (repeatable). Raw 256-byte sectors; any 256-aligned file up to RL02 capacity autosizes and zero-pads (SIMH AUTOSIZE, §16). RL images take this flag, not `--disk`, so partial RK05 files stay unambiguous. | post-M8 |
 | `--tape TAP` | Attach a SIMH `.tap` magtape (§16) to the TM11 at 172520 (Unibus) or the TQK11 MSCP controller at 174500 (Q-Bus, 11/94 default). Repeatable; first tape goes to drive 0. | post-M8 |
 | `--papertape PT` | Attach a PC11 paper tape (SIMH `.pt` = raw byte stream, read-only in v1, §16) to the PC11 at 177550. | post-M8 |
 | `--console {vt100,vt52,la36,odt}` | Terminal frontend (default `vt100`): a real VT100/VT52 escape-sequence state machine, or the LA36 hardcopy; `odt` is the plain text console. | M7 |
 | `--gui` | Launch the optional tkinter GUI **with no other flags**: a setup form (machine, RAM, disk/tape/paper-tape/boot-ROM files, snapshot save/restore, throttle/debug/vt11, power-fail cycles) pre-filled from any CLI flags, then the console + instructions panes. Needs stdlib tkinter — see §7. | post-M8 |
 | `--vt11` | Attach a VT11-class vector display at 176600 (DPC/MPR/XPR/YPR + display-list engine) rendering into a pixel framebuffer for the optional pixel backend (§8). | post-M8 |
+| `--boot {rx,rk,rl,rp}` | Boot from the attached RX01, RK05, RL01/02 or RP06/07 disk: loads its boot block at 000000 and starts it, as a DEC boot ROM would. | |
 | `--bootrom FILE` | Load an M9312 512-word boot PROM image (spec §13). Without it, a simplified built-in bootstrap is used — documented as **non-authentic**. | M2/M3 |
 | `--config FILE.json` | Per-run overrides (memory size, devices, volumes) layered over the profile; see `pdp11/config/config.json` for the schema example. | M2+ |
 | `--throttle` | Slow execution to real-machine speed. Default is full speed (`--maxspeed` stance, spec §14). Throttling lives only in `main.py`, never in the machine core. | M2+ |
@@ -58,7 +60,7 @@ machines prints the `^ address` display first (spec §13). Examples:
 
 ```sh
 eleven13 --machine 11/70 --disk rp06.dsk
-eleven13 --machine 11/94 --disk rt11.rx01
+eleven13 --machine 11/94 --disk rt11.rx01 --boot rx
 ```
 
 ### M7: terminal frontends and the debugger
@@ -76,8 +78,9 @@ debugger and supervises RUN with breakpoints/watchpoints (see §4).
 
 The flow is:
 
-1. `eleven13 --machine 11/03 --disk rk0.img` assembles the machine from the
-   profile and starts at the profile's power-on PC (spec §13).
+1. `eleven13 --machine 11/03 --disk rk0.img --boot rk` assembles the machine
+   from the profile and boots the disk. Without `--boot` it starts at the
+   profile's power-on PC (spec §13).
 2. The DL11 console connects to the selected terminal frontend
    (`--console vt100` default). The VT100 frontend is a real escape-sequence
    state machine, not raw pass-through (spec §7/§8); it is a strictly 7-bit
@@ -155,10 +158,10 @@ spec §8). It opens on a **setup form** — every option is chosen in the GUI:
 
 - **Machine** dropdown (11/03, 11/20, 11/70, 11/94; pre-selected if `--machine`
   was also given), **RAM size** in octal words (blank = profile max)
-- **Media**: repeatable browse/add lists for `--disk`, `--rl`, `--tape`,
+- **Media**: repeatable browse/add lists for `--disk`, `--rk`, `--rl`, `--tape`,
   `--papertape` — each with a **Recent ▾** dropdown fed by
   `~/.eleven13_recent_images.json` (updated automatically on every Start,
-  most-recent first, capped at 12); a boot-ROM picker (`--bootrom`); snapshot
+  most-recent first, capped at 12); a **Boot from** choice (`--boot`); a boot-ROM picker (`--bootrom`); snapshot
   **save**/**restore** file pickers (`--save`/`--restore`, §15)
 - **Checkboxes**: `--throttle`, `--debug`, `--vt11`; power-fail / power-restore
   cycle entries (`--powerfail`/`--powerrestore`, vector 000024, §5.5)

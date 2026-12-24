@@ -52,14 +52,11 @@ window** (never absolute addresses), optional `dma_request()` /
   per-nibble buckets (bits 15–12, spec §5.3) with masked-pattern scans —
   a prebuilt table instead of method resolution in the hot path (spec §14).
   Word/byte opcode pairs (bit 15 free) share a bucket keyed on bits 14–12.
-- **Capability gate** (spec §5.4): if the profile lacks a handler's tag, the
-  KD11-B no-op set of spec §2 (MUL/DIV/ASH/ASHC/XOR/SOB/MARK/SXT/MTPS/MFPS/SPL)
-  is consumed as a no-op (operands still resolve, PC advances past the whole
-  instruction, no trap); other missing capabilities (FPU/CIS/MMU-only) trap as
-  reserved through 000010 (spec §5.8). Truly unassigned opcodes always trap
-  000010.
-- **Traps/interrupts** (spec §5.5): `cpu/traps.py` (vector table, push PC/PSW,
-  load new PC/PSW; bus errors pass the faulting instruction address) and
+- **Capability gate** (spec §5.4): an opcode whose tag the profile lacks, and
+  any unassigned opcode, traps through 000010. RT-11 identifies the processor
+  this way.
+- **Traps/interrupts** (spec §5.5): `cpu/traps.py` (vector table, push PSW
+  then PC, load new PC/PSW) and
   `cpu/interrupts.py` (IPL comparison, sampled between instructions; among
   equal levels, bus slot order wins — the daisy chain).
 

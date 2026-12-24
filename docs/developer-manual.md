@@ -61,11 +61,13 @@ cpu/ bus/ ≥ 90 %, devices ≥ 70 %; a determinism job replays a scripted
 2. Add the per-machine cycle cost to `COSTS` in `cpu/core.py` at the same
    time (§17.10.6 — timing is never retrofitted), with a comment citing the
    handbook timing table.
-3. If the opcode is capability-gated, pick the right `caps` tag and add the
-   handler name to `KD11B_NOOP_HANDLERS` in `instructions/__init__.py` when
-   the 11/20 must no-op it (spec §2 list).
+3. If the opcode is capability-gated, pick the right `caps` tag; machines
+   without it trap through 000010.
 4. Add golden tests to `pdp11/tests/cpu_golden.py`: hand-assembled words,
-   register/PSW assertions, and address-mode cases. Run `make check`.
+   register/PSW assertions, and address-mode cases.
+5. Add a group to `pdp11/tests/test_simh_compare.py`, which runs random cases
+   on SIMH and on eleven13 and compares the results. It needs SIMH
+   (`apt install simh`) and is skipped without it. Run `make check`.
 
 ## 4. Adding a device (spec §6.1, §7, §15)
 

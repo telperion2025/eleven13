@@ -140,30 +140,30 @@ def test_xor():
 
 
 def test_sob_branches_until_zero():
-    cpu, _b = make_machine("11/03", program=[0o077037, 0o000200, 0o000000], pc=0o100)
-    cpu.state.R[Reg.R0] = 3
-    cpu.step()                                                       # SOB R0,@#0o200
-    assert cpu.state.R[0] == 2 and cpu.state.R[7] == 0o200
-    cpu2, _b2 = make_machine("11/03", program=[0o077037, 0o000200, 0o000000], pc=0o100)
-    cpu2.state.R[Reg.R0] = 1
-    cpu2.step()
-    assert cpu2.state.R[0] == 0 and cpu2.state.R[7] == 0o102         # no branch
-    assert cpu2.state.psw.get(PSW.Z)
+    program = [0o000240, 0o077002, 0o000000]                         # NOP ; SOB R0,.-2 ; HALT
+    cpu, _b = make_machine("11/03", program=program, pc=0o100)
+    cpu.state.R[Reg.PC] = 0o102
+    cpu.state.R[Reg.R0] = 2
+    cpu.state.psw.value = 0o17
+    cpu.step()
+    assert cpu.state.R[0] == 1 and cpu.state.R[7] == 0o100           # back 2 words from 0o104
+    cpu.state.R[Reg.PC] = 0o102
+    cpu.step()
+    assert cpu.state.R[0] == 0 and cpu.state.R[7] == 0o104           # zero: falls through
+    assert cpu.state.psw.value & 0o17 == 0o17                        # flags untouched
 
 
 # -- 11/20 capability gate: no-op with operands consumed (§2/§5.4) ------------
 
 
-def test_1120_noops_eis_opcodes():
-    cpu, _b = make_machine("11/20", program=[0o070002, 0o000240], pc=0o100)
-    cpu.state.R[Reg.R0] = 7
-    cpu.state.R[Reg.R2] = 3
-    cpu.step()                                                       # MUL R2,R0 as no-op
-    assert cpu.state.R[0] == 7 and cpu.state.R[7] == 0o102
-    cpu2, _b2 = make_machine("11/20", program=[0o077037, 0o000200, 0o000240], pc=0o100)
-    cpu2.state.R[Reg.R0] = 3
-    cpu2.step()                                                      # SOB: dest word consumed
-    assert cpu2.state.R[0] == 3 and cpu2.state.R[7] == 0o104
+def test_1120_traps_on_eis_opcodes():
+    for word in (0o070002, 0o077001):                                # MUL R2,R0 ; SOB R0
+        cpu, b = make_machine("11/20", program=[word], pc=0o100)
+        b.ram.write_word(0o10, 0o2000)
+        cpu.state.R[Reg.R0] = 7
+        cpu.state.R[Reg.R2] = 3
+        cpu.step()
+        assert cpu.state.R[0] == 7 and cpu.state.R[7] == 0o2000      # reserved instruction
 
 
 # -- PRNG-seeded cross-check against host arithmetic (§3) ----------------------
