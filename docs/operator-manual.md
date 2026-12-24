@@ -116,7 +116,12 @@ as well.
 Then `tm(0,2)` makes the file system on `xp(0,0)`, `tm(0,3)` restores it (tape
 `tm(0,5)`, disk `xp(0,0)`), and `xp(0,0)unix` starts it. At the `#`,
 `dd if=/mdec/hpuboot of=/dev/rxp0a count=1` makes the disk bootable. The
-distribution's setup manual, section 2.1.6, tells how to unpack `/usr`.
+distribution's setup manual, section 2.1.6, tells how to unpack `/usr`; that
+takes about 25 minutes under pypy3. For multi-user operation, `/etc/fstab` must
+name `/dev/xp0a`, `/dev/xp0b` and `/dev/xp0g` instead of the `ra0` partitions.
+Stop the system with `halt`: closing eleven13 while it runs damages the file
+system, and after `fsck` has repaired a mounted root the machine must be booted
+again at once.
 
 Disk/tape images are read from the SIMH-compatible containers of spec §16
 (RK05 raw 512-byte sectors; RX01 raw 128-byte sectors; RP and RM packs raw
