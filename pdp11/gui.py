@@ -503,6 +503,8 @@ def run_gui(args: Namespace) -> int:
         if be is None or bd is None:
             return
         for b in be.drain_output():
+            if b == 0:
+                continue                     # fill character: RT-11 pads after CR
             ch = chr(b)
             if ch == "\r":
                 pending_cr = True
@@ -596,10 +598,10 @@ def run_gui(args: Namespace) -> int:
             root.destroy()
 
     tk.Button(form, text="Start", font=("Helvetica", 12, "bold"), command=start).grid(
-        row=13, column=0, pady=10, sticky=tk.W)
-    tk.Button(form, text="Quit", command=on_close).grid(row=13, column=1, pady=10, sticky=tk.W)
+        row=15, column=0, pady=10, sticky=tk.W)
+    tk.Button(form, text="Quit", command=on_close).grid(row=15, column=1, pady=10, sticky=tk.W)
     tk.Label(form, text="All numbers octal (§10.1). Media formats auto-detect by size (§16); "
-                         "RL images use the --rl list.").grid(row=14, column=0, columnspan=4,
+                         "RL images use the --rl list.").grid(row=16, column=0, columnspan=4,
                                                               sticky=tk.W)
 
     root.protocol("WM_DELETE_WINDOW", on_close)
