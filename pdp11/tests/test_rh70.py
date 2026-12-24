@@ -193,10 +193,21 @@ def test_seek_to_the_same_cylinder_ends_at_once(rig: Rig) -> None:
     assert rig.read(RPDS) & (DS_ATA | DS_DRY) == DS_ATA | DS_DRY
 
 
-def test_nonexistent_drive_and_controller_clear(rig: Rig) -> None:
-    rig.write(RHCS2, 2)
+def test_all_eight_drives_exist(rig: Rig) -> None:
+    """RSX-11D looks for each drive when it starts. A nonexistent drive error
+    would make it lose its first requests."""
+    for unit in range(7, -1, -1):
+        rig.write(RHCS2, unit)
+        assert rig.read(RPDS) & DS_DPR
+        assert bool(rig.read(RPDS) & DS_MOL) == (unit < 2)
+    assert not rig.read(RHCS2) & CS2_NED
+
+
+def test_controller_clear(rig: Rig) -> None:
+    rig.write(RHWC, 0o177400)
     rig.command(FNC_READ)
-    assert rig.read(RHCS2) & CS2_NED
+    rig.command(FNC_READ)
+    assert rig.read(RHCS2) & CS2_PGE
     assert rig.read(RHCS1) & (CS1_TRE | CS1_SC) == CS1_TRE | CS1_SC
     rig.write(RHCS2, CS2_CLR)
     assert not rig.read(RHCS2) & CS2_ERR
@@ -264,8 +275,9 @@ def test_snapshot(rig: Rig, tmp_path: Path) -> None:
     other.deserialize(state)
     assert other.serialize() | {"drives": None} == state | {"drives": None}
     assert (other.wc, other.drives[0].da, other.done) == (0o177400, 3, False)
-    with pytest.raises(ValueError, match="2 RP drives"):
-        RH70(SystemClock(), rig.board.massbus_host, RPDrive()).deserialize(state)
+    del state["drives"]
+    with pytest.raises(ValueError, match="drives"):
+        other.deserialize(state)
 
 
 @pytest.mark.parametrize("kind", RP_GEOMETRY)

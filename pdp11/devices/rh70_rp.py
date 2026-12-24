@@ -5,12 +5,15 @@ Register layout and bits: bus/massbus.py. The controller itself: rh70.py.
 Each drive has its own registers and carries out seeks by itself, so several can
 be positioning at once. A drive that finishes a seek, or finds an error, raises
 its attention bit (RPAS). For a data transfer the drive first moves its heads to
-RPDC (an implied seek); then the controller moves the words. RPDA and RPDC step on across tracks and
-cylinders and point past the last sector afterwards.
+RPDC (an implied seek); then the controller moves the words. RPDA and RPDC step
+on across tracks and cylinders and point past the last sector afterwards.
 
-Up to 8 drives. Behaviour follows SIMH pdp11_rh.c and pdp11_rp.c. Not modelled:
-write protection, ECC, sector headers (READ HEADER returns data, WRITE HEADER
-does nothing).
+There are always 8 drives, some of them without a pack, as in SIMH. Looking for
+a missing drive would set an error in RHCS2 that interrupts the next seek;
+RSX-11D then loses its first disk requests.
+
+Behaviour follows SIMH pdp11_rh.c and pdp11_rp.c. Not modelled: write protection,
+ECC, sector headers (READ HEADER returns data, WRITE HEADER does nothing).
 """
 
 from __future__ import annotations
@@ -249,7 +252,7 @@ class RH70(MassbusController):
                  base: int = RH70_BASE) -> None:
         if len(drives) > MAX_DRIVES:
             raise ValueError(f"the RH70 takes at most {MAX_DRIVES} drives")
-        self.drives = drives
+        self.drives = (*drives, *(RPDrive() for _ in range(MAX_DRIVES - len(drives))))
         super().__init__(clock, dma, base)
 
     @property
@@ -263,7 +266,7 @@ class RH70(MassbusController):
             drive.reset()
 
     def _unit_exists(self, unit: int) -> bool:
-        return unit < len(self.drives)
+        return unit < MAX_DRIVES
 
     def _attention_summary(self) -> int:
         return sum(1 << unit for unit, drive in enumerate(self.drives) if drive.attention)
@@ -397,9 +400,6 @@ class RH70(MassbusController):
         for key in ("unit", "drives"):
             if key not in state:
                 raise ValueError(f"RH70 snapshot missing {key!r}")
-        if len(state["drives"]) != len(self.drives):
-            raise ValueError(f"the snapshot has {len(state['drives'])} RP drives, "
-                             f"this machine {len(self.drives)}")
         self._unit = state["unit"]
         for drive, saved in zip(self.drives, state["drives"], strict=True):
             drive.deserialize(saved)

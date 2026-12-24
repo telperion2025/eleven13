@@ -17,6 +17,7 @@ from pdp11.bus.massbus import (
     CS1_GO,
     CS1_IE,
     CS1_TRE,
+    CS2_NED,
     CS2_WCE,
     DS_ATA,
     DS_ERR,
@@ -235,6 +236,12 @@ def test_rewind_leaves_the_formatter_free(tmp_path: Path) -> None:
     assert rig.read(TUFS) & (FS_BOT | FS_SSC | DS_ATA) == FS_BOT | FS_SSC | DS_ATA
     rig.write(RPAS, 1)
     assert rig.read(RPAS) == 0
+
+
+def test_there_is_one_formatter(rig: Rig) -> None:
+    rig.write(RHCS2, 1)
+    assert rig.read(TUFS) == 0
+    assert rig.read(RHCS2) & CS2_NED and rig.read(RHCS1) & CS1_TRE
 
 
 def test_unload(rig: Rig) -> None:

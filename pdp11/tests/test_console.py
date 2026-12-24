@@ -324,7 +324,7 @@ def test_images_of_one_kind_become_drives_0_and_1(tmp_path):
             argv += [option, path]
     board = assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
     devices = {d.name: d for d in board.devices}
-    assert len(devices["RH70"].drives) == 2                         # type: ignore[attr-defined]
+    assert sum(d.loaded for d in devices["RH70"].drives) == 2       # type: ignore[attr-defined]
     assert sum(d.loaded for d in devices["RL11"].drives) == 2       # type: ignore[attr-defined]
     assert all(devices["RX11"].images)                              # type: ignore[attr-defined]
 
