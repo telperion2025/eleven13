@@ -7,7 +7,7 @@ Version 1 is complete when all eleven criteria pass. Status after M8:
 | 1 | All four profiles assemble, enter ODT, run MAINDEC CPU diagnostics to a pass/fail report | profiles assemble, boot ROM path + ODT shell **done in M2**; **M7: the §11.1 harness is in place** (`tests/machine_diagnostics.py`) and reports **4/4 profiles PASS** on the built-in smoke diagnostic (pinned by its tests); real MAINDEC binaries remain operator-supplied artifacts (§22.1) that plug into the same harness |
 | 2 | RT-11 boots from an RX01 image on 11/03 and 11/94 | RX11 driver + RX01 container **done in M4**; boot path verified end-to-end on the 11/03 (`test_console.py::test_rx01_boot_sector_end_to_end`); **11/94 profile assembled and boots the built-in bootstrap in M6** (`test_console.py::test_1194_*`). **RT-11 V4 boots from RX01 on the 11/03 and runs commands** (`test_rt11.py`) |
 | 3 | RT-11 boots from an RK05 image on 11/20 | RK11/RK05 driver + containers **done in M3**; the full boot path (I/O-page CSR writes → NPR word-at-a-time DMA → BR5/vector-220 completion interrupt) is verified end-to-end with a hand-built boot block (`test_console.py::test_rk05_boot_block_end_to_end`). **RT-11 V4 boots from RK05 on the 11/20** (`test_rt11.py`) |
-| 4 | RSTS/E or RSX-11M boots on 11/70 from an RP06 (RH70/Massbus), MMU across kernel/supervisor/user | **M5 done at the machine level**: 11/70 MMU (3-mode I/D APR sets, MMR0-3, aborts via 000250/000004), Unibus map (BME-gated DMA face), RH70+RP06/RP07 Massbus driver, FP11 — `test_mmu.py`, `test_map.py`, `test_fp11.py`, `test_rh70.py`, `test_console.py` (11/70 assembly, RP06 `--disk`, bootstrap + `^` ODT display, MMU-on program path). Booting a *real* RSTS/RSX image awaits an operator-supplied RP06 container (§22.1 — no image is fabricated) |
+| 4 | RSTS/E or RSX-11M boots on 11/70 from an RP06 (RH70/Massbus), MMU across kernel/supervisor/user | **done with RSX-11D V6.2 and Unix, not yet with the two systems named**: RSX-11D generated from its distribution tape and booted from the RP06; Unix V7 and 2.11BSD installed from tape to an RP06 and booted; Unix V6 and 2.9BSD booted from an RL02. These runs were made by hand (operator manual §4), because the images are not in the repository. The parts are tested by `test_mmu.py`, `test_map.py`, `test_fp11.py`, `test_rh70.py`, `test_tu45.py` and `test_simh_compare.py` |
 | 5 | 11/20 traps microcoded-only instructions rather than executing them | **done** — `test_1120_reserved_instruction_trap_for_missing_opcodes`; RT-11 identifies the machine as an 11/15,20 (`test_rt11.py`) |
 | 6 | Console DL11 traffic end-to-end with the VT100 frontend on all profiles | **done in M7** — DL11 console + run loop (M2, `device_unit.py`, `test_console.py`) plus the real VT100/VT52 state machines and the LA36 hardcopy (`graphics/vt100.py`, `graphics/la36.py`), wired by `--console` in `main.py`; end-to-end banner/ODT traffic through the VT100 frontend is tested on all four profiles (`test_console.py::test_1103_bootstrap_via_default_vt100_frontend` et al., `test_vt100.py`, `test_la36.py`) |
 | 7 | Timing tests: KW11-L ticks, Q-Bus DMA, Unibus NPR priority interact causally (not wall clock) | scheduler core **done** (`test_clock_is_deterministic_across_replays`, `test_clock_events_drain_during_run`); Unibus NPR/BR arbitration **done in M2** (`test_unibus.py`); KW11-L 16 667-cycle tick + vector 000100/BR6 and RK11 seek/transfer scheduling **done in M3** (`device_unit.py`: `test_kw11l_*`, `test_rk11_seek_*`, `test_rk11_read_sector_via_npr_cycle_stealing`); Q-Bus DMA M4 |
@@ -238,12 +238,12 @@ Version 1 is complete when all eleven criteria pass. Status after M8:
     the trap fires between instructions with the usual pushed PC/PSW. The
     ">= 2 ms simulated remaining" grace is the cycle gap between the two
     flags (operator-chosen); documented in `traps.power_fail`.
-32. SIMH `.tap` framing follows the §16 text: LE32 length + payload + LE32
-    trailer (verified on read), bare zero = tape mark, final bare zero = EOF
-    mark, physical EOF = EOM. A zero-length *data* record is indistinguishable
-    from a tape mark (inherent to the framing) — flagged §22.4. Round-trips are
-    byte-identical for everything this emulator writes (`test_simh_containers.py`);
-    the SIMH cross-read of an operator-supplied real `.tap` remains §22.1.
+32. SIMH `.tap` framing follows SIMH: LE32 length + payload (padded to an even
+    length) + LE32 trailer (verified on read), a bare zero = tape mark,
+    `FFFFFFFF` = end of medium, `FFFFFFFE` = erase gap, bit 31 of a length =
+    record read with an error. A zero-length *data* record is indistinguishable
+    from a tape mark (inherent to the framing). Tapes written by other tools
+    are read too: the Unix V7 and 2.11BSD distribution tapes.
 33. M8 coverage pass for the §18.2 gate found a real M5 bug: **CLRf with a
     register operand (mode 0) never cleared the AC** — `_write_fp` returns
     early for mode 0 and the CLRf branch didn't store (`cpu/instructions/fp11.py`,

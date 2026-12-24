@@ -77,8 +77,46 @@ images for the ROM-boot machines.
 |---|---|---|
 | 11/03 | RT-11 | RX01 (`--disk F --boot rx`), RK05 (`--rk F --boot rk`) or RL02 (`--rl F --boot rl`) |
 | 11/20 | RT-11 | RK05 (`--rk F --boot rk`) |
-| 11/70 | RSTS/E or RSX-11M | RP06 via RH70/Massbus at 176700 (M5 driver done: `--disk rp06.dsk`), MMU across kernel/supervisor/user (§11.4); a real RSTS/RSX RP06 image awaits the operator (§22.1) |
+| 11/70 | RSX-11D, Unix, RT-11 | RP06 (`--rp F --boot rp`) or RL02 (`--rl F --boot rl`); recipes below. RSTS/E and RSX-11M have not been tried |
 | 11/94 | RT-11 | RX01 (`--disk F --boot rx`) or RL02 (`--rl F --boot rl`) |
+
+### Systems that have been run on the 11/70
+
+None of these images is in the repository, except RT-11's. The Unix ones are on
+<https://www.tuhs.org>. An `--rp` or `--rl` file that does not exist is created
+blank. The 11/70 has 4 MB by default. Unix V7 does not run with more than 2 MB,
+on SIMH either, and RSX-11D and RT-11 V5.3 start much sooner with
+`--memory 400000` (256 KB; the number is octal words).
+
+| System | Command | At the console |
+|---|---|---|
+| RT-11 V5.3, automatic installation | `--rl system.rl02 --rl blank.rl02 --boot rl` | Answer the questions; it builds the working system on the second disk |
+| RSX-11D V6.2, generation from tape | `--rp new.dsk --tu rsx11d.tap --boot mm` | Disk `RP06`, Return, `NO`, `NO`, `YES`, `YES`. When it is done: Ctrl-C, `DMO DB0:`, then Ctrl-C, `SAV` |
+| RSX-11D V6.2, the generated disk | `--rp new.dsk --boot rp` | Ctrl-C for the `MCR>` prompt |
+| Unix V6 | `--rl v6.rl02 --boot rl` | `unix` at the boot prompt |
+| Unix V7, installation from tape | `--memory 1000000 --rp v7.dsk --tu v7.tap --boot mm` | See below |
+| 2.9BSD | `--rl bsd29.rl02 --boot rl` | `boot`, then `rl(0,0)rlunix` |
+| 2.11BSD, installation from tape | `--memory 4000000 --rp bsd211.dsk --tape 211bsd.tap --boot mt` | See below |
+
+**Unix V7.** At the `:` prompt run `ht(0,3)` (file system size `5000`, file
+system `hp(0,0)`), then `ht(0,4)` (tape `ht(0,5)`, disk `hp(0,0)`, Return), then
+`hp(0,0)hphtunix`. Type `STTY -LCASE` at the `#`. The tape boots from a TU45
+only: from a TM11 its loader stops with "Can't load 0 files" on an 11/70, on SIMH
+as well.
+
+**2.11BSD.** At the `:` prompt run `tm(0,1)` to label `xp(0,0)`: `D`, then `m`,
+`p` and `n` for 8 partitions, and `s` for each of these, then `w`:
+
+| Partition | Offset | Size | Type |
+|---|---|---|---|
+| a | 0 | 16720 | 2.11BSD |
+| b | 16720 | 8360 | swap |
+| g | 25080 | 315590 | 2.11BSD |
+
+Then `tm(0,2)` makes the file system on `xp(0,0)`, `tm(0,3)` restores it (tape
+`tm(0,5)`, disk `xp(0,0)`), and `xp(0,0)unix` starts it. At the `#`,
+`dd if=/mdec/hpuboot of=/dev/rxp0a count=1` makes the disk bootable. The
+distribution's setup manual, section 2.1.6, tells how to unpack `/usr`.
 
 Disk/tape images are read from the SIMH-compatible containers of spec §16
 (RK05 raw 512-byte sectors; RX01 raw 128-byte sectors; RP and RM packs raw

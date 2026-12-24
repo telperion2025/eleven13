@@ -465,7 +465,7 @@ Exactly which on-disk formats are supported, so SIMH-era images can be reused wi
 | RX01 | 128 | raw sector stream (77 tracks × 26 sectors) | Optional RX02 256-byte "double-density" mode is out of scope for v1 |
 | RP04/RP06/RP07/RM03/RM05 (RH70, SIMH) | 512 | raw sector stream | The image size says which drive it is; an RP07 has 630 cylinders × 32 surfaces × 50 sectors. A blank RL or RP pack gets an empty bad-sector list on its last track, as from the factory |
 | **TPC magtape (.tpc)** | variable | 16-bit little-endian length, then the record, padded to an even length; length 0 is a tape mark | Read-only |
-| **SIMH magtape (.tap)** | variable | **32-bit little-endian header, then raw record, then a trailing 32-bit length; a zero-length record marks EOF; a zero header marks EOM** | The exact SIMH tape format is a hard requirement, spelled out here so `tm11.py` and `tqk11.py` read/write SIMH-created `.tap` files byte-compatibly |
+| **SIMH magtape (.tap)** | variable | **32-bit little-endian length, the record, padded to an even number of bytes, and the length again; a length of 0 alone is a tape mark; FFFFFFFF or the end of the file is the end of the medium** | The exact SIMH tape format is a hard requirement, spelled out here so `tm11.py` and `tqk11.py` read/write SIMH-created `.tap` files byte-compatibly |
 | PC11 paper tape | variable | SIMH's `.pt` format or raw byte stream | Read-only in v1 |
 
 - `container.py` reads-and-writes these formats directory-/losslessly: no internal conversion to an emulator-private format. If SIMH can read it, this emulator can too — that is the compatibility test for each container class.

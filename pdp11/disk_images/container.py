@@ -221,47 +221,53 @@ def rk05_sector_address(cylinder: int, surface: int, sector: int) -> int:
 
 # -- SIMH magtape (.tap) and PC11 paper tape (.pt) containers (M8, §16) --------
 #
-# SIMH .tap framing (spec §16, hard requirement — tm11/tqk11 must read/write
-# SIMH-created .tap byte-compatibly): each record is a 32-bit LITTLE-ENDIAN
-# length header, the raw record bytes, then a trailing 32-bit length (verified
-# equal on read). A bare 32-bit zero is a tape mark (EOF marker; it has NO
-# trailing length). Physical end of file after the last record/marks is EOM.
-# A real SIMH-created .tap cross-check awaits the operator (§22.1); the framing
-# here is pinned to the §16 text and round-trip tested byte-exactly.
+# SIMH .tap: each record is its length (32 bits, little-endian), its data, padded
+# to an even number of bytes, and the length again. A length of 0 alone is a tape
+# mark, FFFFFFFF the end of the medium (so is the end of the file), FFFFFFFE an
+# erase gap. Bit 31 of a length says that the record was read with an error.
 
 TAP_MARK: bytes | None = None   # tape mark = None entry in TapImage.records
 
 
 def frame_tap_record(record: bytes) -> bytes:
-    """Frame one .tap record: LE32 length + payload + LE32 length (§16)."""
-    n = len(record)
-    return struct.pack("<I", n) + record + struct.pack("<I", n)
+    """Frame one .tap record (§16)."""
+    length = struct.pack("<I", len(record))
+    return length + record + bytes(len(record) & 1) + length
 
 
-TAP_EOF_MARK = struct.pack("<I", 0)   # bare zero length: EOF / tape mark (§16)
+TAP_EOF_MARK = struct.pack("<I", 0)   # tape mark (§16)
+TAP_END_OF_MEDIUM = 0xFFFFFFFF
+TAP_ERASE_GAP = 0xFFFFFFFE
+TAP_ERROR_FLAG = 0x80000000
 
 
 def parse_tap(data: bytes) -> list[bytes | None]:
-    """Parse .tap bytes into records; None entries are tape marks. The final
-    bare zero (if present) is the EOF mark and is not returned as a record.
+    """Parse .tap bytes into records; None entries are tape marks. Records of an
+    odd length without padding, which some programs write, are accepted too.
     Malformed framing raises ValueError (user-facing, §18.3 layer 3)."""
     records: list[bytes | None] = []
     pos = 0
     while pos + 4 <= len(data):
-        (n,) = struct.unpack_from("<I", data, pos)
+        header = data[pos:pos + 4]
+        length = int.from_bytes(header, "little")
         pos += 4
-        if n == 0:
-            if pos == len(data):
-                break                       # trailing EOF mark — not a record
-            records.append(TAP_MARK)        # mid-file tape mark (no trailer)
+        if length == TAP_END_OF_MEDIUM:
+            return records
+        if length == TAP_ERASE_GAP:
             continue
-        if pos + n + 4 > len(data):
+        if length == 0:
+            records.append(TAP_MARK)
+            continue
+        end = pos + (length & ~TAP_ERROR_FLAG)
+        records.append(data[pos:end])
+        if (end - pos) & 1 and data[end + 1:end + 5] == header:
+            end += 1
+        if end + 4 > len(data):
             raise ValueError("truncated .tap record (header/payload/trailer mismatch)")
-        (trailer,) = struct.unpack_from("<I", data, pos + n)
-        if trailer != n:
-            raise ValueError(f".tap trailer {trailer} != header {n} (corrupt record)")
-        records.append(data[pos:pos + n])
-        pos += n + 4
+        if data[end:end + 4] != header:
+            trailer = int.from_bytes(data[end:end + 4], "little")
+            raise ValueError(f".tap trailer {trailer} != header {length} (corrupt record)")
+        pos = end + 4
     if pos != len(data):
         raise ValueError("trailing garbage at end of .tap file (not 4-byte aligned)")
     return records
@@ -286,11 +292,10 @@ def parse_tpc(data: bytes) -> list[bytes | None]:
 
 
 def frame_tap(records: list[bytes | None]) -> bytes:
-    """Serialize records to .tap bytes, appending the EOF mark (§16)."""
+    """Serialize records to .tap bytes (§16)."""
     out = bytearray()
     for rec in records:
         out += TAP_EOF_MARK if rec is None else frame_tap_record(rec)
-    out += TAP_EOF_MARK                     # EOF marker at end of medium
     return bytes(out)
 
 

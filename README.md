@@ -47,6 +47,8 @@ uv run eleven13 --machine 11/70 --rl work.rl02 --boot rl     # RT-11 V5.3 from a
 
 At the `.` prompt, try `DIR`, `SHOW CONFIG` or `TYPE V4USER.TXT`.
 
+The 11/70 also runs RSX-11D V6.2 and Unix V6, V7, 2.9BSD and 2.11BSD, from images that are not in this repository. [The operator manual](docs/operator-manual.md#systems-that-have-been-run-on-the-1170) has the commands.
+
 ## Quality gates (spec §18.2)
 
 ```sh
