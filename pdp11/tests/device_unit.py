@@ -255,15 +255,48 @@ def test_rk11_seek_schedules_completion(tmp_path):
     rk, board, clock = make_rk11(tmp_path)
     board.write_word(0o177412, 5 << rk11_rk05.RKDA_CYL_SHIFT)  # seek to cyl 5
     board.write_word(0o177404, (rk11_rk05.FCT_SEEK << 1) | rk11_rk05.RKCS_IE | rk11_rk05.RKCS_GO)
-    assert not (board.read_word(0o177404) & rk11_rk05.RKCS_DONE)   # busy while seeking
-    assert rk.dma_request() is False
-    delay = rk.drive.seek_delay(5)
-    drain(clock, delay - 1)
-    assert rk.drive.cylinder == 0                          # not yet
-    drain(clock, 2)
-    assert rk.drive.cylinder == 5                          # seek completed
-    assert board.read_word(0o177404) & rk11_rk05.RKCS_DONE
-    assert rk.interrupt_pending() == (rk11_rk05.VECTOR, rk11_rk05.BR_LEVEL)
+    interrupt = (rk11_rk05.VECTOR, rk11_rk05.BR_LEVEL)
+    assert board.read_word(0o177404) & rk11_rk05.RKCS_DONE    # the controller is free
+    assert not board.read_word(0o177400) & rk11_rk05.RKDS_ACCESS   # the heads are moving
+    assert rk.interrupt_pending() == interrupt
+    rk.interrupt_acknowledged(rk11_rk05.VECTOR)
+    assert rk.interrupt_pending() is None
+    drain(clock, rk11_rk05.RK05().seek_delay(5) - 1)
+    assert rk.interrupt_pending() is None                  # not yet
+    drain(clock, 1)
+    assert rk.drive.cylinder == 5
+    assert board.read_word(0o177404) & rk11_rk05.RKCS_SCP  # seek complete
+    assert board.read_word(0o177400) & rk11_rk05.RKDS_ACCESS
+    assert rk.interrupt_pending() == interrupt
+
+
+def test_rk11_several_drives(tmp_path):
+    clock = SystemClock()
+    board = SystemBoard(PROFILES["11/20"], clock)
+    images = [open_rk05(str(tmp_path / f"dk{n}.rk05")) for n in range(2)]
+    rk = rk11_rk05.RK11(clock, board, *map(rk11_rk05.RK05, images))
+    board.attach_device(rk11_rk05.RK11_BASE, rk)
+    pack_sector(images[1], 12, sector_words())
+    seek = (rk11_rk05.FCT_SEEK << 1) | rk11_rk05.RKCS_IE | rk11_rk05.RKCS_GO
+    board.write_word(0o177412, 5 << rk11_rk05.RKDA_CYL_SHIFT)
+    board.write_word(0o177404, seek)                       # drive 0 seeks ...
+    rk.interrupt_acknowledged(rk11_rk05.VECTOR)
+    board.write_word(0o177406, 0o177400)
+    board.write_word(0o177410, 0o4000)
+    board.write_word(0o177412, 1 << 13 | rk11_rk05.RKDA_SURF)
+    board.write_word(0o177404, (rk11_rk05.FCT_READ << 1) | rk11_rk05.RKCS_IE | rk11_rk05.RKCS_GO)
+    assert run_dma(board, rk) == 256                       # ... while drive 1 reads
+    assert board.ram.read_word(0o4000) == 0o100000
+    drain(clock, 1_000_000)
+    rk.interrupt_acknowledged(rk11_rk05.VECTOR)
+    assert board.read_word(0o177400) >> 13 == 1            # drive 1's interrupt
+    assert rk.interrupt_pending() is not None
+    rk.interrupt_acknowledged(rk11_rk05.VECTOR)
+    assert board.read_word(0o177400) >> 13 == 0            # then drive 0's
+    assert rk.interrupt_pending() is None
+    board.write_word(0o177412, 2 << 13)                    # no such drive
+    board.write_word(0o177404, (rk11_rk05.FCT_READ << 1) | rk11_rk05.RKCS_GO)
+    assert board.read_word(0o177402) & rk11_rk05.RKER_NXD
 
 
 def test_rk11_read_sector_via_npr_cycle_stealing(tmp_path):
@@ -471,6 +504,23 @@ def test_rx11_read_sector_via_tr_handshake(tmp_path):
         got.append(rx.read_word(2) & 0xFF)
         drain(clock, rx11.TR_CYCLES + 1)
     assert bytes(got) == image_sector
+
+
+def test_rx11_second_drive(tmp_path):
+    clock = SystemClock()
+    disks = [open_rx01(str(tmp_path / f"dx{n}.rx01")) for n in range(2)]
+    disks[1].write_sector(0, b"\x5a" * rx11.SECTOR_BYTES)
+    rx = rx11.RX11(clock, *disks)
+    drain(clock, rx11.SEEK_PER_TRACK + 1)
+    rx.write_word(0, rx11.RXCS_DRV | rx11.FCT_READ << 1 | rx11.RXCS_GO)
+    rx.write_word(2, 1)
+    drain(clock, rx11.TR_CYCLES + 1)
+    rx.write_word(2, 0)
+    drain(clock, rx11.TR_CYCLES + 1)
+    drain(clock, rx11.SEEK_PER_TRACK + rx11.CMD_CYCLES + 2)
+    rx.write_word(0, rx11.FCT_EMPTY << 1 | rx11.RXCS_GO)
+    drain(clock, rx11.TR_CYCLES + 1)
+    assert rx.read_word(2) == 0x5a
 
 
 def test_rx11_write_sector_roundtrips_to_container(tmp_path):

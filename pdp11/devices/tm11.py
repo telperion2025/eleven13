@@ -68,10 +68,10 @@ MTC_ERR = 0o100000
 MTC_DEN = 0o060000
 MTC_INIT = 0o010000
 MTC_LPAR = 0o004000
-MTC_UNIT = 0o000700
+MTC_UNIT = 0o003400
 MTC_DONE = 0o000200
 MTC_IE = 0o000100
-MTC_EMA = 0o000030
+MTC_EMA = 0o000060
 MTC_FNC = 0o000016
 MTC_GO = 0o000001
 MTC_RW = MTC_DEN | MTC_LPAR | MTC_UNIT | MTC_IE | MTC_EMA | MTC_FNC
@@ -106,6 +106,8 @@ STA_TUR = 0o000001
 STA_ERRS = STA_ILL | STA_EOF | STA_CRC | STA_PAR | STA_DLT | STA_EOT \
     | STA_RLE | STA_BAD | STA_NXM
 
+MTRD_CLOCK = 0o100000
+
 VECTOR = 0o000224
 BR_LEVEL = 5
 
@@ -130,12 +132,12 @@ class TM11(BusDevice):
 
     def __init__(self, clock: SystemClock, bus: DMAHost,
                  tape: TapImage | None = None, base: int = TM11_BASE,
-                 writable: bool = True) -> None:
+                 writable: bool | None = None) -> None:
         self._clock = clock
         self._bus = bus
         self.base = base
         self.tape = tape
-        self.writable = writable
+        self.writable = writable if writable is not None else tape is None or tape.writable
         self.mts = 0
         self.mtc = MTC_DONE
         self.mtbrc = 0
@@ -154,6 +156,7 @@ class TM11(BusDevice):
     # -- lifecycle -------------------------------------------------------------
     def reset(self) -> None:
         """INIT: registers to reset values (DONE set), transfer aborted."""
+        self._clock.cancel_owned_by(self)
         self.mts = 0
         self.mtc = MTC_DONE
         self.mtbrc = 0
@@ -202,8 +205,9 @@ class TM11(BusDevice):
             return self.mtcma & 0o177777
         if reg == MTD:
             return self.mtd & 0o377
-        if reg == MTRD:
-            return self.mtrd & 0o177777
+        if reg == MTRD:                         # its clock bit ticks
+            self.mtrd ^= MTRD_CLOCK
+            return self.mtrd
         return 0
 
     def write_word(self, offset: int, value: int) -> None:
@@ -212,9 +216,9 @@ class TM11(BusDevice):
         if reg == MTS:
             return                              # status read-only
         if reg == MTC:
-            if not (self.mtc & MTC_DONE) and not (v & MTC_INIT):
-                self.mts |= STA_ILL             # command while busy
-                self._done()
+            if not self.mtc & MTC_DONE:         # command while busy
+                self.mts |= STA_ILL
+                self._update_status()
                 return
             if v & MTC_INIT:
                 self.reset()

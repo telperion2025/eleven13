@@ -9,6 +9,8 @@ the BR5/vector-220 completion interrupt (§7/§11.3).
 
 from __future__ import annotations
 
+import pytest
+
 from pdp11.board import SystemBoard
 from pdp11.control.front_panel import ODT, FrontPanel
 from pdp11.control.rom_loader import BOOT_BASE, builtin_bootstrap, load_prom
@@ -301,13 +303,73 @@ def test_assemble_1170_devices():
 def test_assemble_1170_rp06_disk(tmp_path):
     """--disk with an RP06-sized container attaches an RP06 drive to the RH70
     at 176700 (§16 dispatch)."""
-    from pdp11.disk_images.container import RP06_CYLINDERS, open_rp06
+    from pdp11.disk_images.container import open_rp
     img = str(tmp_path / "rp06.dsk")
-    open_rp06(img).flush()
+    open_rp(img).flush()
     args = build_arg_parser().parse_args(["--machine", "11/70", "--disk", img])
     board = assemble(args, ConsoleTerminal(FakeBackend()))
     rh = next(d for d in board.devices if d.name == "RH70")
-    assert rh.drive.cylinders == RP06_CYLINDERS      # type: ignore[attr-defined]
+    assert rh.drives[0].kind == "RP06"     # type: ignore[attr-defined]
+
+
+def test_images_of_one_kind_become_drives_0_and_1(tmp_path):
+    """Repeating an option adds a drive to the same controller."""
+    from pdp11.disk_images.container import open_rl, open_rp, open_rx01
+    kinds = {"--rp": open_rp, "--rl": open_rl, "--disk": open_rx01}
+    argv = ["--machine", "11/70"]
+    for option, open_image in kinds.items():
+        for n in range(2):
+            path = str(tmp_path / f"{option.strip('-')}{n}.img")
+            open_image(path).flush()
+            argv += [option, path]
+    board = assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
+    devices = {d.name: d for d in board.devices}
+    assert len(devices["RH70"].drives) == 2                         # type: ignore[attr-defined]
+    assert sum(d.loaded for d in devices["RL11"].drives) == 2       # type: ignore[attr-defined]
+    assert all(devices["RX11"].images)                              # type: ignore[attr-defined]
+
+
+def test_console_switches():
+    args = build_arg_parser().parse_args(["--machine", "11/70", "--switches", "173030"])
+    assert assemble(args, ConsoleTerminal(FakeBackend())).read_word(0o177570) == 0o173030
+    args = build_arg_parser().parse_args(["--machine", "11/03", "--switches", "1"])
+    with pytest.raises(ValueError, match="no console switches"):
+        assemble(args, ConsoleTerminal(FakeBackend()))
+
+
+def test_a_third_floppy_is_refused(tmp_path):
+    from pdp11.disk_images.container import open_rx01
+    argv = ["--machine", "11/03"]
+    for n in range(3):
+        path = str(tmp_path / f"{n}.rx01")
+        open_rx01(path).flush()
+        argv += ["--disk", path]
+    with pytest.raises(ValueError, match="at most 2 RX01"):
+        assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
+
+
+def test_boot_from_tape(tmp_path):
+    """--boot mt loads the second record: the first is the tape's label."""
+    from pdp11.disk_images.container import frame_tap
+    path = tmp_path / "boot.tap"
+    path.write_bytes(frame_tap([b"LABEL!", bytes.fromhex("a0000000")]))    # NOP; HALT
+    args = build_arg_parser().parse_args(
+        ["--machine", "11/70", "--tape", str(path), "--boot", "mt"])
+    board = assemble(args, ConsoleTerminal(FakeBackend()))
+    assert board.ram.read_word(0) == 0o000240
+    assert board.cpu.state.R[Reg.R1] == 0o172522
+
+
+@pytest.mark.parametrize("tape", [None, [b"LABEL!", None]])
+def test_boot_from_tape_needs_a_boot_block(tmp_path, tape):
+    from pdp11.disk_images.container import frame_tap
+    argv = ["--machine", "11/70", "--boot", "mt"]
+    if tape is not None:
+        path = tmp_path / "empty.tap"
+        path.write_bytes(frame_tap(tape))
+        argv += ["--tape", str(path)]
+    with pytest.raises(ValueError, match="--boot mt"):
+        assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
 
 
 def test_1170_builtin_bootstrap_and_caret_odt():

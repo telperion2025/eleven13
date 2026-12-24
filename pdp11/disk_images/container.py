@@ -17,7 +17,7 @@ M5 adds the Massbus RP06/RP07 containers (RH70, §16): raw 512-byte sector
 streams, no header — geometry per the RH70/RP06 handbook and SIMH
 pdp11_rp.c (verified):
     RP06: 815 cylinders x 19 surfaces x 22 sectors  = 340670 sectors (~166 MB)
-    RP07: 630 cylinders x 32 surfaces x 43 sectors  = 866880 sectors (~424 MB)
+    RP07: 630 cylinders x 32 surfaces x 50 sectors  = 1008000 sectors (~492 MB)
 The ".hp"-style header mentioned in §16 is a VAX/SIMH-hp artifact, not used
 by SIMH's PDP-11 RP containers — flagged in docs/acceptance-checklist.md.
 
@@ -31,6 +31,7 @@ from __future__ import annotations
 import logging
 import os
 import struct
+from typing import NamedTuple
 
 _log = logging.getLogger(__name__)
 
@@ -50,14 +51,25 @@ RX01_SECTORS = RX01_TRACKS * RX01_SECTORS_PER_TRACK
 
 # -- RP06/RP07 Massbus containers (RH70, M5; SIMH pdp11_rp.c geometry) --------
 RP_SECTOR = 512
-RP06_CYLINDERS = 815
-RP06_SURFACES = 19
-RP06_SECTORS_PER_TRACK = 22
-RP06_SECTORS = RP06_CYLINDERS * RP06_SURFACES * RP06_SECTORS_PER_TRACK   # 340670
-RP07_CYLINDERS = 630
-RP07_SURFACES = 32
-RP07_SECTORS_PER_TRACK = 43
-RP07_SECTORS = RP07_CYLINDERS * RP07_SURFACES * RP07_SECTORS_PER_TRACK   # 866880
+
+
+class RPGeometry(NamedTuple):
+    cylinders: int
+    surfaces: int
+    sectors: int             # per track
+
+    @property
+    def sector_count(self) -> int:
+        return self.cylinders * self.surfaces * self.sectors
+
+
+RP_GEOMETRY = {
+    "RM03": RPGeometry(823, 5, 32),
+    "RP04": RPGeometry(411, 19, 22),
+    "RP06": RPGeometry(815, 19, 22),
+    "RM05": RPGeometry(823, 19, 32),
+    "RP07": RPGeometry(630, 32, 50),
+}
 
 
 # -- RL01/RL02 (RL11, §7 P1; SIMH pdp11_rl.c geometry) ---------------------------
@@ -154,43 +166,48 @@ def open_rx01(path: str) -> RawDiskImage:
     return RawDiskImage(path, RX01_SECTOR, RX01_SECTORS)
 
 
-def open_rp06(path: str) -> RawDiskImage:
-    """Open an RP06 (SIMH) container: raw 512-byte sectors, 815 x 19 x 22."""
-    return RawDiskImage(path, RP_SECTOR, RP06_SECTORS)
+def _add_bad_sector_file(image: RawDiskImage, track_bytes: int) -> RawDiskImage:
+    """RL and RP packs came from the factory with a list of their bad sectors on
+    the last track. Operating systems read it when they initialise a pack, and
+    take zeros to mean that dozens of sectors are bad. So give a pack whose last
+    track is blank an empty list: the serial number (012345), then all ones."""
+    if not any(image.data[-track_bytes:]):
+        words = [0o12345, 0o12345, 0, 0] + [0o177777] * (image.sector_size // 2 - 4)
+        table = struct.pack(f"<{len(words)}H", *words)
+        first = image.sector_count - track_bytes // image.sector_size
+        for n in range(first, first + 10):
+            image.write_sector(n, table)
+    return image
 
 
-def open_rp07(path: str) -> RawDiskImage:
-    """Open an RP07 (SIMH) container: raw 512-byte sectors, 630 x 32 x 43."""
-    return RawDiskImage(path, RP_SECTOR, RP07_SECTORS)
+def open_rp(path: str) -> RawDiskImage:
+    """Open a Massbus disk container: raw 512-byte sectors. An exact size picks
+    the drive type. Anything else up to the size of an RP06 becomes an RP06,
+    zero-padded in memory: SIMH only writes an image up to the last sector used.
+    A missing file becomes a blank RP06."""
+    size = os.path.getsize(path) if os.path.exists(path) else 0
+    if size % RP_SECTOR:
+        raise ValueError(f"{path}: {size} bytes is not a whole number of 512-byte sectors")
+    geometry = next((g for g in RP_GEOMETRY.values() if g.sector_count * RP_SECTOR == size),
+                    RP_GEOMETRY["RP06"])
+    image = RawDiskImage(path, RP_SECTOR, geometry.sector_count, pad_short=True)
+    return _add_bad_sector_file(image, geometry.sectors * RP_SECTOR)
 
 
 def open_rl(path: str) -> RawDiskImage:
     """Open an RL01/RL02 container: raw 256-byte sectors. Exact RL01/RL02
     sizes pick the drive type; any other 256-aligned size up to RL02
-    capacity is autosized to RL02 and zero-padded (SIMH AUTOSIZE, §16)."""
-    if not os.path.exists(path):
-        _log.info("container %s not found — creating a blank RL01 pack", path)
-        return RawDiskImage(path, RL_SECTOR, RL01_SECTORS)
-    size = os.path.getsize(path)
-    if size == RL_SECTOR * RL01_SECTORS:
-        return RawDiskImage(path, RL_SECTOR, RL01_SECTORS)
-    if size % RL_SECTOR == 0 and size <= RL_SECTOR * RL02_SECTORS:
-        return RawDiskImage(path, RL_SECTOR, RL02_SECTORS, pad_short=True)
-    raise ValueError(
-        f"{path}: {size} bytes is not an RL01/RL02 container (§16: "
-        f"RL01={RL_SECTOR * RL01_SECTORS}, RL02<={RL_SECTOR * RL02_SECTORS}, "
-        f"256-byte aligned)")
-
-
-def rp_sector_address(cylinder: int, surface: int, sector: int, *,
-                      cylinders: int, surfaces: int, sectors_per_track: int) -> int:
-    """RP logical sector number from (cylinder, surface, sector) — SIMH
-    GET_DA: ((cyl * surfaces) + surf) * sect + sc."""
-    if not (0 <= cylinder < cylinders and 0 <= surface < surfaces
-            and 0 <= sector < sectors_per_track):
+    capacity is autosized to RL02 and zero-padded (SIMH AUTOSIZE, §16).
+    A missing file becomes a blank RL02."""
+    size = os.path.getsize(path) if os.path.exists(path) else 0
+    if size % RL_SECTOR or size > RL_SECTOR * RL02_SECTORS:
         raise ValueError(
-            f"bad RP address cyl={cylinder} surf={surface} sect={sector}")
-    return ((cylinder * surfaces) + surface) * sectors_per_track + sector
+            f"{path}: {size} bytes is not an RL01/RL02 container (§16: "
+            f"RL01={RL_SECTOR * RL01_SECTORS}, RL02<={RL_SECTOR * RL02_SECTORS}, "
+            f"256-byte aligned)")
+    sectors = RL01_SECTORS if size == RL_SECTOR * RL01_SECTORS else RL02_SECTORS
+    image = RawDiskImage(path, RL_SECTOR, sectors, pad_short=True)
+    return _add_bad_sector_file(image, RL_NUMSC * RL_SECTOR)
 
 
 def rk05_sector_address(cylinder: int, surface: int, sector: int) -> int:
@@ -250,6 +267,24 @@ def parse_tap(data: bytes) -> list[bytes | None]:
     return records
 
 
+def parse_tpc(data: bytes) -> list[bytes | None]:
+    """Parse a TPC tape image: a 16-bit little-endian length and the data of
+    each record, padded to an even number of bytes. Length 0 is a tape mark."""
+    records: list[bytes | None] = []
+    pos = 0
+    while pos + 2 <= len(data):
+        length = int.from_bytes(data[pos:pos + 2], "little")
+        pos += 2
+        if not length:
+            records.append(TAP_MARK)
+            continue
+        if pos + length > len(data):
+            raise ValueError("truncated .tpc record")
+        records.append(data[pos:pos + length])
+        pos += length + (length & 1)
+    return records
+
+
 def frame_tap(records: list[bytes | None]) -> bytes:
     """Serialize records to .tap bytes, appending the EOF mark (§16)."""
     out = bytearray()
@@ -261,16 +296,19 @@ def frame_tap(records: list[bytes | None]) -> bytes:
 
 class TapImage:
     """A SIMH .tap magtape container, read/written losslessly (§16, §11.10).
-    `records` holds the tape's records in order; tape marks are None entries."""
+    `records` holds the tape's records in order; tape marks are None entries.
+    A file named *.tpc is read as a TPC image, and is write-protected."""
 
     def __init__(self, path: str, records: list[bytes | None] | None = None) -> None:
         self.path = path
         self._pos = 0                       # read cursor (record index)
+        self.writable = not path.lower().endswith(".tpc")
         if records is not None:
             self.records = records
         elif os.path.exists(path):
             with open(path, "rb") as fh:
-                self.records = parse_tap(fh.read())
+                data = fh.read()
+            self.records = parse_tap(data) if self.writable else parse_tpc(data)
         else:
             self.records = []
             self.flush()
@@ -362,12 +400,10 @@ def open_disk_image(path: str) -> RawDiskImage:
         return open_rk05(path)
     if size == RX01_SECTOR * RX01_SECTORS:
         return open_rx01(path)
-    if size == RP_SECTOR * RP06_SECTORS:
-        return open_rp06(path)
-    if size == RP_SECTOR * RP07_SECTORS:
-        return open_rp07(path)
+    if any(size == RP_SECTOR * g.sector_count for g in RP_GEOMETRY.values()):
+        return open_rp(path)
     raise ValueError(
         f"{path}: {size} bytes matches no supported container format "
         f"(§16: RK05={RK05_SECTOR * RK05_SECTORS}, RX01={RX01_SECTOR * RX01_SECTORS}, "
-        f"RP06={RP_SECTOR * RP06_SECTORS}, RP07={RP_SECTOR * RP07_SECTORS}; "
-        f"RL01/RL02 images go via --rl, short RK05 images via --rk)")
+        f"RP06={RP_SECTOR * RP_GEOMETRY['RP06'].sector_count}; RL01/RL02 images go via --rl, "
+        f"short RK05 images via --rk and other RP and RM images via --rp)")

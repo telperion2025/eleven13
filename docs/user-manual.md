@@ -25,16 +25,18 @@ eleven13 --gui                               # GUI only: everything chosen in th
 | Option | Meaning | Milestone |
 |---|---|---|
 | `--machine {11/03,11/20,11/70,11/94}` | Selects the emulated model. Deliberately no default (spec §4.1); **required unless `--gui` is given** — in the GUI the machine is picked in the setup form. | M1 |
-| `--memory OCT_WORDS` | RAM size in **octal** words, overriding the profile ceiling. | M1 (parsed) |
-| `--disk IMAGE` | Attach a disk image; format auto-detected from file size per spec §16 (repeatable). Dispatched by container: RK05-sized → RK11 at 177400, RX01-sized → RX11 at 177170, RP06/RP07-sized (512-byte sectors) → RH70 at 176700 on the 11/70 (Massbus). | M3/M4/M5 |
+| `--memory OCT_WORDS` | RAM size in **octal** words, overriding the profile ceiling. The 11/70 and 11/94 have 4 MB by default. RT-11 V5.3 and RSX-11D check all of it when they start, which takes about a minute; `--memory 400000` (256 KB) starts in seconds. | M1 (parsed) |
+| `--disk IMAGE` | Attach a disk image; format auto-detected from file size per spec §16 (repeatable). Dispatched by container: RK05-sized → RK11 at 177400, RX01-sized → RX11 at 177170, RP-sized (512-byte sectors) → RH70 at 176700 (Massbus). | M3/M4/M5 |
 | `--rk IMAGE` | Attach an RK05 image of any length up to a full pack (repeatable). Short images, such as `images/RTV4RK.00`, are zero-padded in memory. | |
-| `--rl IMAGE` | Attach an RL01/RL02 image to the RL11 at 174400 (repeatable). Raw 256-byte sectors; any 256-aligned file up to RL02 capacity autosizes and zero-pads (SIMH AUTOSIZE, §16). RL images take this flag, not `--disk`, so partial RK05 files stay unambiguous. | post-M8 |
-| `--tape TAP` | Attach a SIMH `.tap` magtape (§16) to the TM11 at 172520 (Unibus) or the TQK11 MSCP controller at 174500 (Q-Bus, 11/94 default). Repeatable; first tape goes to drive 0. | post-M8 |
+| `--rl IMAGE` | Attach an RL01/RL02 image to the RL11 at 174400 (repeatable). Raw 256-byte sectors; any 256-aligned file up to RL02 capacity autosizes and zero-pads (SIMH AUTOSIZE, §16). RL images take this flag, not `--disk`, so partial RK05 files stay unambiguous. A missing file becomes a blank RL02. | post-M8 |
+| `--rp IMAGE` | Attach an RP04, RP06, RP07, RM03 or RM05 image to the RH70 at 176700 (repeatable). The size says which drive it is; a shorter file is padded, and a missing file becomes a blank RP06. | |
+| `--tape TAP` | Attach a SIMH `.tap` magtape (§16), or a `.tpc` one (read-only), to the TM11 at 172520 (Unibus) or the TQK11 MSCP controller at 174500 (Q-Bus, 11/94 default). Only the first tape is used: there is one drive. | post-M8 |
 | `--papertape PT` | Attach a PC11 paper tape (SIMH `.pt` = raw byte stream, read-only in v1, §16) to the PC11 at 177550. | post-M8 |
 | `--console {vt100,vt52,la36,odt}` | Terminal frontend (default `vt100`): a real VT100/VT52 escape-sequence state machine, or the LA36 hardcopy; `odt` is the plain text console. | M7 |
 | `--gui` | Launch the optional tkinter GUI **with no other flags**: a setup form (machine, RAM, disk/tape/paper-tape/boot-ROM files, snapshot save/restore, throttle/debug/vt11, power-fail cycles) pre-filled from any CLI flags, then the console + instructions panes. Needs stdlib tkinter — see §7. | post-M8 |
 | `--vt11` | Attach a VT11-class vector display at 176600 (DPC/MPR/XPR/YPR + display-list engine) rendering into a pixel framebuffer for the optional pixel backend (§8). | post-M8 |
-| `--boot {rx,rk,rl,rp}` | Boot from the attached RX01, RK05, RL01/02 or RP06/07 disk: loads its boot block at 000000 and starts it, as a DEC boot ROM would. | |
+| `--boot {rx,rk,rl,rp,mt}` | Boot from drive 0 of the RX01, RK05, RL01/02 or RP controller, or from the TM11 tape: loads its boot block at 000000 and starts it, as a DEC boot ROM would. | |
+| `--switches OCT` | Console switch register at 177570 (11/20 and 11/70). Early Unix starts single-user with 173030. | |
 | `--bootrom FILE` | Load an M9312 512-word boot PROM image (spec §13). Without it, a simplified built-in bootstrap is used — documented as **non-authentic**. | M2/M3 |
 | `--config FILE.json` | Per-run overrides (memory size, devices, volumes) layered over the profile; see `pdp11/config/config.json` for the schema example. | M2+ |
 | `--throttle` | Slow execution to real-machine speed. Default is full speed (`--maxspeed` stance, spec §14). Throttling lives only in `main.py`, never in the machine core. | M2+ |
@@ -51,17 +53,20 @@ All numeric CLI arguments that denote machine quantities are **octal**
 All four profiles assemble and run. On the **11/70** (`--machine 11/70`)
 the machine comes up with the KD11-Z: 22-bit physical memory, the MMU
 (off until MMR0 MME is set — boot code maps the kernel APRs first), the
-Unibus map, the RH70 Massbus controller at 176700 with an RP06/RP07 drive
-when `--disk rp06.dsk` is given, and the FP11. On the **11/94**
+Unibus map, the RH70 Massbus controller at 176700 with the drives given by
+`--rp`, and the FP11. On the **11/94**
 (`--machine 11/94`) the J-11 (DCJ-11) brings on-chip CIS string instructions
-and the FPJ (FP11-compatible), an MMU with I/D split via MMR0 bit 3, and the
+and the FPJ (FP11-compatible), an MMU like the 11/70's, and the
 Q22-CD 22-bit Q-Bus map at 0o170400. HALT drops to ODT, which on MMU
 machines prints the `^ address` display first (spec §13). Examples:
 
 ```sh
-eleven13 --machine 11/70 --disk rp06.dsk
+eleven13 --machine 11/70 --rp system.dsk --rp data.dsk --boot rp
 eleven13 --machine 11/94 --disk rt11.rx01 --boot rx
 ```
+
+Repeating `--rk`, `--rl`, `--rp` or `--disk` adds drives: the first image is
+drive 0, the second drive 1, and so on (8 RK05, 4 RL01/02, 8 RP, 2 RX01).
 
 ### M7: terminal frontends and the debugger
 
@@ -129,9 +134,9 @@ core image — still introspectable in a hex editor. In the debugger, `S <file>`
 snapshots at the current breakpoint/halt (§15).
 
 ```sh
-eleven13 --machine 11/70 --disk rp06.dsk --save boot.snap.json
+eleven13 --machine 11/70 --rp system.dsk --boot rp --save boot.snap.json
 # ... later:
-eleven13 --machine 11/70 --disk rp06.dsk --restore boot.snap.json
+eleven13 --machine 11/70 --rp system.dsk --boot rp --restore boot.snap.json
 ```
 
 Restoring a snapshot into a different profile (or RAM size) is rejected with
@@ -158,7 +163,7 @@ spec §8). It opens on a **setup form** — every option is chosen in the GUI:
 
 - **Machine** dropdown (11/03, 11/20, 11/70, 11/94; pre-selected if `--machine`
   was also given), **RAM size** in octal words (blank = profile max)
-- **Media**: repeatable browse/add lists for `--disk`, `--rk`, `--rl`, `--tape`,
+- **Media**: repeatable browse/add lists for `--disk`, `--rk`, `--rl`, `--rp`, `--tape`,
   `--papertape` — each with a **Recent ▾** dropdown fed by
   `~/.eleven13_recent_images.json` (updated automatically on every Start,
   most-recent first, capped at 12); a **Boot from** choice (`--boot`); a boot-ROM picker (`--bootrom`); snapshot

@@ -36,7 +36,7 @@
 
 - **11/20:** lacks microcoded instructions introduced with the 11/45 (MUL, DIV, ASH, ASHC, XOR, SOB, MARK, SXT, MTPS/MFPS, SPL). On the KD11-B these opcodes trap as reserved instructions through vector 000010 (corrected 2026-12: an earlier version said they were no-ops; RT-11 relies on the trap to identify the processor). No privilege modes, no stack-limit traps.
 - **11/03:** microcoded; EIS via KEF11 option; 18-bit extended addressing via the LSI-11 I/O page; Q-Bus DMA, 16-bit only.
-- **11/70:** 22-bit physical addressing requires the 11/70 Unibus Map; the MMU provides separate kernel/supervisor/user address spaces of 16 KB each (32 APRs of 32 entries); Massbus via RH70 for RP04/RP06/RP07 disks; MMR0–MMR3 diagnostic registers.
+- **11/70:** 22-bit physical addressing requires the 11/70 Unibus Map; the MMU provides separate kernel/supervisor/user address spaces, each with 64 KB of instruction space and 64 KB of data space (48 page registers: 3 modes × 2 spaces × 8 pages); Massbus via RH70 for RP04/RP06/RP07 disks; MMR0–MMR3 status registers.
 - **11/94 (DCJ-11):** full 22-bit mapping, on-chip CIS and FPU, micro-trap format differences vs earlier models, asynchronous Q-Bus (Q22-CD), fastest of the four.
 
 ---
@@ -241,7 +241,8 @@ def instr_MUL(state, bus, src_operand, dest_reg):
 - An interrupt request is granted once. The device requests again when its condition drops and returns, or when a new event completes.
 - **Power-fail / power-restore behavior is mandatory, not optional.** Many OSes (RSTS, RSX) depend on the auto-restart sequence: on power-fail the CPU traps through vector 000024 with the warning that at least 2 ms (simulated) of execution time remains before the machine "dies"; on power-restore it restarts through vector 000024 (or from the power-up option) without operator intervention. For the emulator, `--powerfail`/`--powerrestore` debugging commands inject these sequences so the full shutdown/restart code path is testable.
 - **Bus-error divergence per machine is specified in the profile, not hard-coded:** Unibus machines (11/20, 11/70) deliver a clean timeout bus error on nonexistent memory access; the 11/03's LSI-11 Q-Bus handling differs (notably for odd-address word access: the LSI-11 word-mode hardware itself tolerates certain odd-word sequences rather than trapping uniformly, and nonexistent-memory behavior differs per backplane configuration). `profiles.py` carries a `bus_error_model` field selecting the exact quirk set, with cross-references to the per-machine errata notes in §13.
-- 11/70 MMU abort handling updates MMR0 and pushes PC+PSW; 11/94 micro-trap differences gated by profile.
+- An MMU abort always vectors through 000250. MMR0 says why, MMR2 holds the address of the instruction and MMR1 what it did to the registers, so that the operating system can restart it. The 11/70 also has a memory management *trap*, taken after the instruction, while MMR0 <9> is set.
+- Traps are requested as bits and taken one at a time in a fixed priority order (`cpu/trap_requests.py`). On the 11/70 and 11/94 the CPU error register at 177766 records why a trap through 000004 happened.
 
 ### 5.6 Clocks and Timing
 
@@ -254,14 +255,17 @@ def instr_MUL(state, bus, src_operand, dest_reg):
 
 ### 5.7 MMU (cpu/mmu.py) — 11/70 and 11/94 only
 
-- PAR/PDR fields (PLF, ACF, MR, ED) exposed as bitfield properties; 8 APRs per mode, 3 modes.
-- I/D space separation via MMR0 bit 3; instruction fetch must not touch the D-space map.
-- 11/70: 22-bit physical via Unibus map ( map registers in `memory/map_registers.py`); Q-Bus machines use BROM-style mapping per profile.
+- One PAR and one PDR for each of 8 pages, in I and D space, for each of 3 modes. The addresses are those of the 11/70 handbook: kernel 172300–172376, supervisor 172200–172276, user 177600–177676.
+- MMR3 <2:0> turns data space on per mode, on **both** the 11/70 and the J-11 (corrected 2026-12: an earlier version said MMR0 bit 3). Instruction fetches, immediates, absolute addresses and index words always use I space.
+- MMR3 <4> turns on 22-bit mapping and <5> the Unibus map (registers at 170200–170376, in `memory/map_registers.py`). With <4> clear, 18-bit mapping applies and 760000–777777 is the I/O page.
+- The access codes differ: the 11/70 has read-only and read/write codes that also cause a trap (1, 4, 5); the J-11 has only no access, read-only and read/write.
+- The module docstring of `cpu/mmu.py` has the register layouts. `tests/test_simh_compare.py` checks the module against SIMH.
 
 ### 5.8 FP11 / FPJ (cpu/fp11.py)
 
 - 32-bit (F) and 64-bit (D) formats, sign-magnitude with excess-128 exponent; instructions: ADDF/D, SUBF/D, MULF/D, DIVF/D, ABS, NEG, CMP, MOD, LDEXP, SETF/SETD/SETI/SETL, CFCC/CLCC, STC*/*LD* accumulator moves, integer conversions.
-- Exceptions (reserved operand, overflow, underflow, divide by zero) set V/C and trap per the FP11 manual.
+- In memory the word with the sign and exponent comes **first**, at the lowest address: 1.0 is 040200, 000000.
+- Exceptions (undefined variable, overflow, underflow, divide by zero, conversion) set the FPS condition codes and FEC/FEA. They trap through 000244 unless FPS <14> disables interrupts; all but divide by zero and an illegal opcode must also be enabled one by one in FPS <11:8>.
 - On machines without FPU, FP opcodes trap as reserved.
 
 ---
@@ -288,7 +292,7 @@ class BusDevice(ABC):
 
 - **Unibus:** NPR (DMA) outranks BR (interrupt) grants; daisy-chain order implemented as an ordered device list — priority is slot order, as on the real backplane.
 - **Q-Bus:** BIAK and BDMG grant chains; 18-bit (11/03) or 22-bit (11/94) system address space via map registers; asynchronous operation on the 11/94.
-- **Massbus (11/70):** RH70 controller translates Unibus program I/O to Massbus register space; drives (RP04/RP06/RP07, RM03) attach beneath it.
+- **Massbus (11/70):** RH70 controller translates Unibus program I/O to Massbus register space; up to 8 drives (RP04, RP06, RP07, RM03, RM05, chosen by image size) attach beneath it. Drives seek independently of each other; one drive at a time transfers data.
 
 ### 6.2 I/O Page (memory/io_page.py)
 
@@ -457,7 +461,8 @@ Exactly which on-disk formats are supported, so SIMH-era images can be reused wi
 |---|---|---|---|
 | RK05 (SIMH) | 512 | raw sector stream | Simple fixed geometry: 4872 sectors total (2 surfaces × 203 cylinders × 12 sectors, ~2.4 MB), no header |
 | RX01 | 128 | raw sector stream (77 tracks × 26 sectors) | Optional RX02 256-byte "double-density" mode is out of scope for v1 |
-| RP06/RP07 (RH70, SIMH) | 512 | raw, with `.hp` style headers if present | Geometry sourced from RH70 handbook; map size configurable |
+| RP04/RP06/RP07/RM03/RM05 (RH70, SIMH) | 512 | raw sector stream | The image size says which drive it is; an RP07 has 630 cylinders × 32 surfaces × 50 sectors. A blank RL or RP pack gets an empty bad-sector list on its last track, as from the factory |
+| **TPC magtape (.tpc)** | variable | 16-bit little-endian length, then the record, padded to an even length; length 0 is a tape mark | Read-only |
 | **SIMH magtape (.tap)** | variable | **32-bit little-endian header, then raw record, then a trailing 32-bit length; a zero-length record marks EOF; a zero header marks EOM** | The exact SIMH tape format is a hard requirement, spelled out here so `tm11.py` and `tqk11.py` read/write SIMH-created `.tap` files byte-compatibly |
 | PC11 paper tape | variable | SIMH's `.pt` format or raw byte stream | Read-only in v1 |
 

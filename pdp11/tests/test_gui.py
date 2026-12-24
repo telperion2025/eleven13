@@ -43,7 +43,8 @@ def test_gui_alone_needs_no_machine_flag() -> None:
 def test_setup_to_argv_maps_every_form_field() -> None:
     argv = setup_to_argv(
         machine="11/03", memory="0o40000",
-        disks=["a.img", "b.img"], rks=["rk.img"], rls=["rl.img"], tapes=["t.tap"],
+        disks=["a.img", "b.img"], rks=["rk.img"], rls=["rl.img"], rps=["rp.img"],
+        tapes=["t.tap"],
         paper_tapes=["p.pt"],
         bootrom="rom.bin", boot="rk", throttle=True, debug=True, vt11=True,
         save="s.json", restore="r.json",
@@ -52,6 +53,7 @@ def test_setup_to_argv_maps_every_form_field() -> None:
     assert args.machine == "11/03" and args.gui is True
     assert args.memory == 0o40000
     assert args.disk == ["a.img", "b.img"] and args.rl == ["rl.img"]
+    assert args.rp == ["rp.img"]
     assert args.rk == ["rk.img"] and args.boot == "rk"
     assert args.tape == ["t.tap"] and args.papertape == ["p.pt"]
     assert args.bootrom == "rom.bin" and args.throttle and args.debug and args.vt11

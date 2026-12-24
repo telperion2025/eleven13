@@ -104,10 +104,11 @@ the previous-mode field records the old mode, and R6 is banked per mode
 
 Decode: fop = IR<11:8>, accumulator ac = IR<7:6>, operand spec = IR<5:0>.
 F (FPS D=0) is 32-bit, D (FPS D=1) is 64-bit; both use an 8-bit excess-128
-exponent. FP operand specifiers are length-aware (F=4 bytes, D=8; PC
-immediates advance PC by one word); mode 6/7 displacements are fetched from
-I space. Exceptions trap through **000244** when the FPS IE bit for the
-exception is set and ID is clear; FEC/FEA record code/address (STST).
+exponent. In memory the word with the sign and exponent comes first. An
+autoincrement moves the register by 4 (F) or 8 (D) bytes; an immediate operand is
+one word. Exceptions set FEC and FEA (read with STST) and trap through **000244**
+unless FPS ID is set. Undefined variable, underflow, overflow and conversion
+errors count only while their own FPS enable bit is set.
 
 | Octal | Mnemonic | Operation |
 |---|---|---|
@@ -157,7 +158,7 @@ CVTPL/CVTLN/CVTLP) over all 8 decimal data types, register and inline
 | 000030 | EMT |
 | 000034 | TRAP |
 | 000244 | floating-point exception (FP11, M5) |
-| 000250 | MMU abort with MMR0 TENB set (M5; else 000004) |
+| 000250 | memory management abort or trap |
 
 ## Address modes (spec §5.2; all covered by golden tests)
 

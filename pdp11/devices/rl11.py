@@ -33,8 +33,10 @@ cylinder field is the offset, bit <2> = outward, bit <4> = head select;
 completion is scheduled after |Δcyl| * SEEK_PER_CYL_CYCLES. GSTA returns
 the drive state in RLMP (RLDA GS bit must be set). WCHK compares memory
 against the pack (CRC error on mismatch). RHDR returns the current
-cylinder and head in RLMP (sector and header CRC always read 0). v1 models
-drive unit 0 only.
+cylinder and head in RLMP (sector and header CRC always read 0).
+
+Up to 4 drives, selected by RLCS <9:8>. The controller runs one command at a
+time.
 
 Bit-level corners the spec doesn't pin (full RLDS error set, exact seek
 timing, header CRC) follow SIMH pdp11_rl.c and are FLAGGED §22.4; see
@@ -112,9 +114,11 @@ RLDS_BHO = 0o000010
 RLDS_HDO = 0o000020
 RLDS_HEAD = 0o000100       # head currently selected
 RLDS_LOCK = 0o000005       # state field value "lock on"
+RLDS_UNLOADED = 0o000000   # state 0: no pack, load one
 RLDS_RL02 = 0o000200
-RLDS_DSE = 0o000400
 RLDS_WLK = 0o020000
+
+MAX_DRIVES = 4
 
 VECTOR = 0o000160
 BR_LEVEL = 5
@@ -159,8 +163,8 @@ class RLDrive:
         return self.image is not None and self.max_cyl > 256
 
     def check_address(self, da: int) -> tuple[int, int, int]:
-        """Decode RLDA -> (cylinder, head, sector); ValueError if the
-        cylinder is past the pack or the unit is not drive 0 (v1)."""
+        """Decode RLDA -> (cylinder, head, sector); ValueError if it is past
+        the end of the pack or track."""
         cyl, head, sect = decode_rlda(da)
         if cyl >= self.max_cyl or sect >= RL_NUMSC:
             raise ValueError(f"RLDA out of range: cyl={cyl} head={head} sect={sect}")
@@ -179,6 +183,17 @@ class RLDrive:
         self.image.write_sector(rl_sector_address(cyl, head, sect), payload)
         self.image.flush()
 
+    def serialize(self) -> dict[str, Any]:
+        return {"cylinder": self.cylinder, "head": self.head,
+                "sectors_read": self.sectors_read, "sectors_written": self.sectors_written,
+                "image_path": self.image.path if self.image else None}
+
+    def deserialize(self, state: dict[str, Any]) -> None:
+        for key in ("cylinder", "head", "sectors_read", "sectors_written"):
+            if key not in state:
+                raise ValueError(f"RL drive snapshot missing {key!r}")
+            setattr(self, key, state[key])
+
 
 class RL11(BusDevice):
     """RL11 controller: register file (window 174400-174411) plus the
@@ -187,12 +202,14 @@ class RL11(BusDevice):
     window_size = 0o12          # five word registers
     name = "RL11"
 
-    def __init__(self, clock: SystemClock, bus: DMAHost,
-                 drive: RLDrive | None = None, base: int = RL11_BASE) -> None:
+    def __init__(self, clock: SystemClock, bus: DMAHost, *drives: RLDrive,
+                 base: int = RL11_BASE) -> None:
+        if len(drives) > MAX_DRIVES:
+            raise ValueError(f"the RL11 takes at most {MAX_DRIVES} drives")
         self._clock = clock
         self._bus = bus
         self.base = base
-        self.drive = drive if drive is not None else RLDrive()
+        self.drives = (*drives, *(RLDrive() for _ in range(MAX_DRIVES - len(drives))))
         self.rlcs = RLCS_DONE
         self.rlba = 0
         self.rlda = 0
@@ -207,6 +224,7 @@ class RL11(BusDevice):
         self._buf_pos = 0
         self._remaining = 0
         self._seek_target = 0
+        self._unit = 0             # drive that the last command went to
         self.reset()
 
     # -- lifecycle -------------------------------------------------------------
@@ -225,6 +243,12 @@ class RL11(BusDevice):
         self._buffer = bytearray(RL_SECTOR)
         self._buf_pos = 0
         self._remaining = 0
+
+    @property
+    def drive(self) -> RLDrive:
+        """The drive selected in RLCS, or the one still busy with a command."""
+        return self.drives[self._unit if not self.rlcs & RLCS_DONE
+                           else (self.rlcs & RLCS_DRIVE_MASK) >> RLCS_DRIVE_SHIFT]
 
     def _drdy(self) -> bool:
         """DRDY: the selected drive is ready (loaded, not seeking/active)."""
@@ -290,19 +314,20 @@ class RL11(BusDevice):
     # -- command dispatch ----------------------------------------------------------
     def _go(self, fct: int) -> None:
         """RLCS written with DONE clear: start the function (SIMH rl_wr)."""
-        drive = (self.rlcs & RLCS_DRIVE_MASK) >> RLCS_DRIVE_SHIFT
+        self._unit = (self.rlcs & RLCS_DRIVE_MASK) >> RLCS_DRIVE_SHIFT
         self.rlcs &= ~RLCS_DONE
         self._active = False
-        if drive != 0 or not self.drive.loaded:
-            self.rlcs |= RLCS_INCMP | RLCS_DRE
+        if fct == FNC_GSTA:                     # works without a pack
+            self._get_status()
+            return
+        if fct != FNC_NOP and not self.drive.loaded:
+            self.rlcs |= RLCS_INCMP
             self._complete()
             return
         if fct == FNC_NOP:
             self._complete()
         elif fct == FNC_SEEK:
             self._seek()
-        elif fct == FNC_GSTA:
-            self._get_status()
         elif fct == FNC_RHDR:
             # header of the sector under the heads: drivers seek relative to this
             self.rlmp = (self.drive.cylinder << RLDA_CYL_SHIFT) \
@@ -339,19 +364,18 @@ class RL11(BusDevice):
             return
         if self.rlda & RLDA_GS_CLR:
             self.rlcs &= ~RLCS_ALLERR
-        word = RLDS_LOCK | RLDS_BHO | RLDS_HDO
+        word = RLDS_LOCK | RLDS_BHO | RLDS_HDO if self.drive.loaded else RLDS_UNLOADED
         if self.drive.head:
             word |= RLDS_HEAD
         if self.drive.is_rl02:
             word |= RLDS_RL02
-        if not self.drive.loaded:
-            word |= RLDS_DSE
         self.rlmp = self._rlmp1 = self._rlmp2 = word
         self._complete()
 
     def _begin_transfer(self, fct: int) -> None:
         """Data command: validate address, set up the two's-complement word
-        count from RLMP, prime the sector buffer, assert NPR."""
+        count from RLMP, prime the sector buffer, assert NPR. Writing part of
+        a sector fills the rest with zeros."""
         cyl, _, sect = decode_rlda(self.rlda)
         if cyl != self.drive.cylinder or cyl >= self.drive.max_cyl or sect >= RL_NUMSC:
             self._fail(RLCS_HNF)
@@ -361,9 +385,13 @@ class RL11(BusDevice):
         self._wchk = fct == FNC_WCHK
         n = (0o200000 - self.rlmp) & 0o177777
         self._remaining = n if n else 0o200000
-        self._buffer = bytearray(self.drive.read_sector(self.rlda))
-        self._buf_pos = 0
+        self._load_sector()
         self._active = True
+
+    def _load_sector(self) -> None:
+        self._buffer = bytearray(RL_SECTOR) if self._writing \
+            else bytearray(self.drive.read_sector(self.rlda))
+        self._buf_pos = 0
 
     def _fail(self, bits: int) -> None:
         """End the current command with error `bits` set."""
@@ -419,8 +447,7 @@ class RL11(BusDevice):
             if self._remaining > 0 and (self.rlda & RLDA_SECT_MASK) >= RL_NUMSC:
                 self._fail(RLCS_HNF)
             elif self._remaining > 0:
-                self._buffer = bytearray(self.drive.read_sector(self.rlda))
-                self._buf_pos = 0
+                self._load_sector()
             else:
                 self._active = False
                 self._complete()
@@ -443,17 +470,13 @@ class RL11(BusDevice):
                 "active": self._active, "writing": self._writing, "wchk": self._wchk,
                 "buf_pos": self._buf_pos, "remaining": self._remaining,
                 "buffer": bytes(self._buffer).hex(),
-                "drive_cylinder": self.drive.cylinder, "drive_head": self.drive.head,
-                "sectors_read": self.drive.sectors_read,
-                "sectors_written": self.drive.sectors_written,
-                "image_path": self.drive.image.path if self.drive.image else None,
-                "seek_target": self._seek_target}
+                "drives": [drive.serialize() for drive in self.drives],
+                "seek_target": self._seek_target, "unit": self._unit}
 
     def deserialize(self, state: dict[str, Any]) -> None:
         keys = ("base", "rlcs", "rlba", "rlda", "rlmp", "rlmp1", "rlmp2",
                 "rlbae", "active", "writing", "wchk", "buf_pos", "remaining",
-                "buffer", "drive_cylinder", "drive_head", "sectors_read", "sectors_written",
-                "image_path", "seek_target")
+                "buffer", "drives", "seek_target", "unit")
         for key in keys:
             if key not in state:
                 raise ValueError(f"RL11 snapshot missing {key!r}")
@@ -471,8 +494,7 @@ class RL11(BusDevice):
         self._buf_pos = state["buf_pos"]
         self._remaining = state["remaining"]
         self._buffer = bytearray(bytes.fromhex(state["buffer"]))
-        self.drive.cylinder = state["drive_cylinder"]
-        self.drive.head = state["drive_head"]
-        self.drive.sectors_read = state["sectors_read"]
-        self.drive.sectors_written = state["sectors_written"]
+        for drive, saved in zip(self.drives, state["drives"], strict=True):
+            drive.deserialize(saved)
         self._seek_target = state["seek_target"]
+        self._unit = state["unit"]

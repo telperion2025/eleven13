@@ -21,8 +21,8 @@ distinct from the HALT state. Assembled by the profile, never hard-coded.
 four profiles can run real DEC 173000-series boot code (XXDP boot, TU tape
 boot, RP/RM disk boot ROMs). Without it the emulator falls back to a
 simplified built-in bootstrap, clearly documented as **non-authentic**
-(spec §13). `--boot {rx,rk,rl,rp}` needs no PROM: it loads the boot block of
-that disk itself, on all four machines.
+(spec §13). `--boot {rx,rk,rl,rp,mt}` needs no PROM: it loads the boot block of
+that disk or tape itself, on all four machines.
 
 ## 2. Console switch / front-panel semantics
 
@@ -81,6 +81,6 @@ images for the ROM-boot machines.
 | 11/94 | RT-11 | RX01 (`--disk F --boot rx`) or RL02 (`--rl F --boot rl`) |
 
 Disk/tape images are read from the SIMH-compatible containers of spec §16
-(RK05 raw 512-byte sectors; RX01 raw 128-byte sectors; RP06/RP07 raw with
-optional `.hp` headers; SIMH `.tap` magtape; PC11 `.pt`/raw). If SIMH can read
+(RK05 raw 512-byte sectors; RX01 raw 128-byte sectors; RP and RM packs raw
+512-byte sectors; SIMH `.tap` magtape; PC11 `.pt`/raw). If SIMH can read
 it, eleven13 can too — that is the interop test (spec §11.10).

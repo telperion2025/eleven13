@@ -341,11 +341,19 @@ Version 1 is complete when all eleven criteria pass. Status after M8:
 
 ### Comparison with SIMH
 
-`test_simh_compare.py` runs random cases of every base and EIS instruction on
-SIMH's 11/70 and on eleven13's, and `test_rt11.py` boots RT-11 V4 and V5.3.
-Known differences from real hardware that these tests do not cover yet:
+`test_simh_compare.py` runs random cases of the base, EIS, FIS, floating-point,
+memory management and trap instructions on SIMH's 11/03, 11/20, 11/70 and 11/94
+and on eleven13's, and compares registers, memory and status. `test_rt11.py`
+boots RT-11 V4 and V5.3. The numbered notes above are history: where they
+disagree with DESIGN.md or with the module docstrings, those are right. That
+holds above all for notes 14 to 16, 18 and 19 (data space, Unibus map address,
+MMU aborts, RP registers, floating-point word order).
 
-- FP11 and FIS: word order of operands in memory, exception enables, MODF.
-- MMU: page-length check, register layout of MMR0, MMR1 contents, J-11 data
-  space selection. Unibus map registers are at 172400, not 170200.
+Known differences from real hardware that these tests do not cover:
+
 - CIS has not been compared with SIMH.
+- The 11/94 is modelled as a Q-bus machine with a 22-bit map at 170400. The real
+  one has a Unibus, with the same map as the 11/70.
+- There is no cache; its registers only remember what is written to them.
+- Error correction, the drives' maintenance registers and writing sector headers
+  are not modelled on the RH70.
