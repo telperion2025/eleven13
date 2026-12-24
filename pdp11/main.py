@@ -43,7 +43,7 @@ from typing import Any
 
 from pdp11.board import SystemBoard
 from pdp11.bus.abstract_bus import BusDevice
-from pdp11.bus.massbus import RH70_BASE
+from pdp11.bus.massbus import RH70_BASE, TU_BASE
 from pdp11.config.profiles import PROFILES, BusType, MachineProfile
 from pdp11.control.boot import BOOT_DEVICES, boot_from
 from pdp11.control.debugger import Debugger, crash_dump
@@ -56,6 +56,7 @@ from pdp11.devices.kw11l import KW11L
 from pdp11.devices.kw11p import KW11P
 from pdp11.devices.pc11 import PC11
 from pdp11.devices.rh70_rp import RH70, RPDrive
+from pdp11.devices.rh70_tu import TU45
 from pdp11.devices.rk11_rk05 import RK05, RK11
 from pdp11.devices.rl11 import RL11, RLDrive
 from pdp11.devices.rx11 import RX11
@@ -125,6 +126,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "missing file becomes a blank RP06; repeat for drives 1-7")
     p.add_argument("--tape", action="append", metavar="TAP",
                    help="attach a SIMH .tap magtape (§16) to TM11/TQK11")
+    p.add_argument("--tu", action="append", metavar="TAP",
+                   help="attach a .tap or .tpc magtape to the TU45 drives on the 11/70's "
+                        "Massbus instead of a TM11; repeat for drives 1-7")
     p.add_argument("--papertape", action="append", metavar="PT",
                    help="attach a PC11 paper tape (.pt raw byte stream, §16)")
     p.add_argument("--console", choices=["vt100", "vt52", "la36", "odt"],
@@ -138,7 +142,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "framebuffer for the optional pixel backend (§8)")
     p.add_argument("--boot", choices=BOOT_DEVICES,
                    help="boot from the attached RX01, RK05, RL01/02 or RP06/07 disk, or from "
-                        "a TM11 tape (mt)")
+                        "a TM11 (mt) or TU45 (mm) tape")
     p.add_argument("--bootrom", metavar="FILE",
                    help="M9312 boot PROM image — §13")
     p.add_argument("--switches", type=lambda s: int(s, 8), default=0, metavar="OCT",
@@ -222,6 +226,10 @@ def assemble(args: argparse.Namespace, terminal: TerminalFrontend) -> SystemBoar
     rp_images += [open_rp(p) for p in (args.rp or [])]
     rl_images = [open_rl(p) for p in (args.rl or [])]        # RL packs (§16)
     tapes = [TapImage(p) for p in (args.tape or [])]          # .tap (§16)
+    tu_tapes = [TapImage(p) for p in (args.tu or [])]
+    if tapes and tu_tapes:
+        raise ValueError("--tape and --tu exclude each other: the TM11 and the TU45 have the "
+                         "same interrupt vector")
     paper_tapes = [PtImage(p) for p in (args.papertape or [])]  # .pt (§16)
     if len(rx_images) > 2:
         raise ValueError(f"at most 2 RX01 disks can be attached, not {len(rx_images)}")
@@ -239,15 +247,18 @@ def assemble(args: argparse.Namespace, terminal: TerminalFrontend) -> SystemBoar
         "rx11": lambda: (RX11_BASE, RX11(clock, *rx_images)),
         "rl11": lambda: (RL11_BASE, RL11(clock, board.dma_host, *map(RLDrive, rl_images))),
         "rh70_rp": lambda: (RH70_BASE, RH70(clock, board.massbus_host, *map(RPDrive, rp_images))),
+        "rh70_tu": lambda: (TU_BASE, TU45(clock, board.massbus_host, *tu_tapes)),
         "tm11": lambda: (TM11_BASE, TM11(clock, board.dma_host, tapes[0] if tapes else None)),
         "tqk11": lambda: (TQK11_BASE, TQK11(clock, board.dma_host, tapes[0] if tapes else None)),
         "pc11": lambda: (PC11_BASE, PC11(clock, paper_tapes[0] if paper_tapes else None)),
     }
     names = [str(name) for name in requested]
     for name, images in (("rk11_rk05", rk_images), ("rx11", rx_images), ("rh70_rp", rp_images),
-                         ("rl11", rl_images), ("pc11", paper_tapes)):
+                         ("rh70_tu", tu_tapes), ("rl11", rl_images), ("pc11", paper_tapes)):
         if images and name not in names:
             names.append(name)
+    if tu_tapes and "tm11" in names:
+        names.remove("tm11")
     if tapes and not {"tm11", "tqk11"} & set(names):
         names.append("tm11" if unibus else "tqk11")
     for name in names:

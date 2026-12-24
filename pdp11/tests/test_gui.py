@@ -44,7 +44,7 @@ def test_setup_to_argv_maps_every_form_field() -> None:
     argv = setup_to_argv(
         machine="11/03", memory="0o40000",
         disks=["a.img", "b.img"], rks=["rk.img"], rls=["rl.img"], rps=["rp.img"],
-        tapes=["t.tap"],
+        tapes=["t.tap"], tus=["u.tap"],
         paper_tapes=["p.pt"],
         bootrom="rom.bin", boot="rk", throttle=True, debug=True, vt11=True,
         save="s.json", restore="r.json",
@@ -55,7 +55,7 @@ def test_setup_to_argv_maps_every_form_field() -> None:
     assert args.disk == ["a.img", "b.img"] and args.rl == ["rl.img"]
     assert args.rp == ["rp.img"]
     assert args.rk == ["rk.img"] and args.boot == "rk"
-    assert args.tape == ["t.tap"] and args.papertape == ["p.pt"]
+    assert args.tape == ["t.tap"] and args.tu == ["u.tap"] and args.papertape == ["p.pt"]
     assert args.bootrom == "rom.bin" and args.throttle and args.debug and args.vt11
     assert args.save == "s.json" and args.restore == "r.json"
     assert args.powerfail == "0o100000" and args.powerrestore is None

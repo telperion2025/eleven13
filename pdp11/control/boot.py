@@ -13,8 +13,10 @@ from __future__ import annotations
 import logging
 
 from pdp11.board import SystemBoard
+from pdp11.bus.massbus import TC_PRESET
 from pdp11.cpu.registers import Reg
 from pdp11.devices.rh70_rp import RH70
+from pdp11.devices.rh70_tu import TU45
 from pdp11.devices.rk11_rk05 import RK11
 from pdp11.devices.rl11 import RL11
 from pdp11.devices.rx11 import RX11
@@ -23,7 +25,7 @@ from pdp11.disk_images.container import RX01_SECTORS_PER_TRACK, RawDiskImage
 
 _log = logging.getLogger(__name__)
 
-BOOT_DEVICES = ("rx", "rk", "rl", "rp", "mt")
+BOOT_DEVICES = ("rx", "rk", "rl", "rp", "mt", "mm")
 BOOT_STACK = 0o2000          # initial SP: above the boot block, below nothing it needs
 BOOT_BYTES = 512
 
@@ -46,15 +48,18 @@ def _find(board: SystemBoard, device: str) -> tuple[RawDiskImage | None, int, in
 def _read_boot_block(board: SystemBoard, device: str) -> tuple[bytes, int, str] | None:
     """(boot block, CSR address, image path) of the boot device, or None when
     nothing is attached there."""
-    if device == "mt":
+    if device in ("mt", "mm"):
         for dev in board.devices:
-            if isinstance(dev, TM11) and dev.tape is not None:
+            if isinstance(dev, TM11 if device == "mt" else TU45) and dev.tape is not None:
                 # DEC tapes start with a label; the boot block is the second record
                 dev.tape.rewind()
                 dev.tape.read_record()
                 record = dev.tape.read_record()
                 if not isinstance(record, bytes):
-                    raise ValueError(f"--boot mt: {dev.tape.path} has no boot block")
+                    raise ValueError(f"--boot {device}: {dev.tape.path} has no boot block")
+                if isinstance(dev, TU45):
+                    dev.tape_control = TC_PRESET
+                    return record[:BOOT_BYTES], dev.base, dev.tape.path
                 return record[:BOOT_BYTES], dev.base + 2, dev.tape.path
         return None
     image, sector, csr = _find(board, device)
@@ -72,7 +77,7 @@ def boot_from(board: SystemBoard, device: str) -> None:
     found = _read_boot_block(board, device)
     if found is None:
         raise ValueError(f"--boot {device}: no {device.upper()} "
-                         f"{'tape' if device == 'mt' else 'disk'} image is attached")
+                         f"{'tape' if device in ('mt', 'mm') else 'disk'} image is attached")
     data, csr, path = found
     for addr in range(0, len(data) & ~1, 2):
         board.ram.write_word(addr, data[addr] | (data[addr + 1] << 8))

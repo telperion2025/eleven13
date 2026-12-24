@@ -1,17 +1,12 @@
 """
 RP04/RP06/RP07 and RM03/RM05 disks on the 11/70's RH70 Massbus controller (spec §7).
-Register layout and bits: bus/massbus.py.
+Register layout and bits: bus/massbus.py. The controller itself: rh70.py.
 
 Each drive has its own registers and carries out seeks by itself, so several can
 be positioning at once. A drive that finishes a seek, or finds an error, raises
-its attention bit (RPAS). The controller performs one data transfer at a time:
-the drive first moves its heads to RPDC (an implied seek), then the controller
-moves one word per stolen bus cycle. RPDA and RPDC step on across tracks and
+its attention bit (RPAS). For a data transfer the drive first moves its heads to
+RPDC (an implied seek); then the controller moves the words. RPDA and RPDC step on across tracks and
 cylinders and point past the last sector afterwards.
-
-Interrupts, vector 254 at BR5: when a transfer ends, when IE and DONE are written
-together, and while an attention or error is up with DONE and IE set. Taking the
-interrupt clears IE.
 
 Up to 8 drives. Behaviour follows SIMH pdp11_rh.c and pdp11_rp.c. Not modelled:
 write protection, ECC, sector headers (READ HEADER returns data, WRITE HEADER
@@ -23,33 +18,10 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from pdp11.bus.abstract_bus import BusDevice, BusInit, DMAHost
+from pdp11.bus.abstract_bus import DMAHost
 from pdp11.bus.massbus import (
-    BR_LEVEL,
-    CS1_DONE,
-    CS1_DVA,
-    CS1_FNC_MASK,
     CS1_FNC_SHIFT,
-    CS1_GO,
-    CS1_IE,
-    CS1_SC,
-    CS1_TRE,
-    CS1_UAE_MASK,
-    CS1_UAE_SHIFT,
-    CS2_CLR,
-    CS2_ERR,
-    CS2_IR,
-    CS2_NED,
-    CS2_NEM,
-    CS2_OR,
-    CS2_PGE,
-    CS2_RW,
-    CS2_UAI,
     CS2_UNIT_MASK,
-    CS2_WCE,
-    CS3_ERR,
-    CS3_RW,
-    CS3_WCE,
     DS_ATA,
     DS_DPR,
     DS_DRY,
@@ -82,14 +54,7 @@ from pdp11.bus.massbus import (
     FNC_WRITE_HEADER,
     RH70_BASE,
     RH70_WINDOW,
-    RHBA,
     RHBAE,
-    RHCS1,
-    RHCS2,
-    RHCS3,
-    RHDB,
-    RHWC,
-    RPAS,
     RPCC,
     RPDA,
     RPDA_FIELD_MASK,
@@ -110,13 +75,13 @@ from pdp11.bus.massbus import (
     SEEK_PER_CYL_CYCLES,
     VECTOR_RP,
 )
+from pdp11.devices.rh70 import COMPARE, FROM_MEMORY, TO_MEMORY, MassbusController
 from pdp11.disk_images.container import RP_GEOMETRY, RP_SECTOR, RawDiskImage
 from pdp11.system_clock import SystemClock
 
 _log = logging.getLogger(__name__)
 
 MAX_DRIVES = 8
-WORDS_PER_SECTOR = RP_SECTOR // 2
 
 _TRANSFERS = (FNC_WRITE_CHECK, FNC_WRITE, FNC_WRITE_HEADER, FNC_READ, FNC_READ_HEADER)
 _MOVES = (FNC_SEEK, FNC_SEARCH, FNC_RECALIBRATE, FNC_UNLOAD, FNC_OFFSET, FNC_RETURN)
@@ -272,173 +237,69 @@ class RPDrive:
             setattr(self, name, state[name])
 
 
-class RH70(BusDevice):
-    """The controller: register window, one data transfer at a time, interrupts."""
+class RH70(MassbusController):
+    """The controller at 176700 with its disk drives."""
 
     window_size = RH70_WINDOW
     name = "RH70"
+    vector = VECTOR_RP
+    bae_offset = RHBAE
 
     def __init__(self, clock: SystemClock, dma: DMAHost, *drives: RPDrive,
                  base: int = RH70_BASE) -> None:
         if len(drives) > MAX_DRIVES:
             raise ValueError(f"the RH70 takes at most {MAX_DRIVES} drives")
-        self._clock = clock
-        self._dma = dma                  # massbus_host: 22-bit physical addresses
-        self.base = base
         self.drives = drives
-        self._clear()
+        super().__init__(clock, dma, base)
 
-    def _clear(self) -> None:
-        self.ie = False
-        self.done = True
-        self.transfer_error = False
-        self.wc = 0
-        self.ba = 0                      # 22 bits: RHBAE and RHBA together
-        self.cs2 = 0
-        self.cs3 = 0
-        self.db = 0
-        self.interrupt = False           # a transfer ended, or software asked for one
+    @property
+    def _drive(self) -> RPDrive:
+        """The drive selected in RHCS2."""
+        return self.drives[self.cs2 & CS2_UNIT_MASK]
+
+    def _reset_drives(self) -> None:
         self._unit = 0                   # drive that is transferring
-        self._active = False             # words are moving
-        self._buffer = bytearray(RP_SECTOR)
-        self._position = 0               # words done in the current sector
-
-    def reset(self) -> None:
-        self._clock.cancel_owned_by(self)
-        self._clear()
         for drive in self.drives:
             drive.reset()
 
-    # -- registers ---------------------------------------------------------------------
-    def _selected(self) -> RPDrive | None:
-        """The drive selected in RHCS2; a missing one is an error."""
-        unit = self.cs2 & CS2_UNIT_MASK
-        if unit < len(self.drives):
-            return self.drives[unit]
-        self.cs2 |= CS2_NED
-        return None
+    def _unit_exists(self, unit: int) -> bool:
+        return unit < len(self.drives)
 
-    @property
-    def special_condition(self) -> bool:
-        return (self.transfer_error or bool(self.cs2 & CS2_ERR)
-                or any(drive.attention for drive in self.drives))
+    def _attention_summary(self) -> int:
+        return sum(1 << unit for unit, drive in enumerate(self.drives) if drive.attention)
 
-    def read_word(self, offset: int) -> int:
-        reg = offset & ~1
-        if reg == RHWC:
-            return self.wc
-        if reg == RHBA:
-            return self.ba & 0o177777
-        if reg == RHCS2:
-            return self.cs2 | CS2_IR | CS2_OR
-        if reg == RHDB:
-            return self.db
-        if reg == RHBAE:
-            return self.ba >> 16
-        if reg == RHCS3:
-            return self.cs3 | (CS1_IE if self.ie else 0)
-        drive = self._selected()
-        if reg == RHCS1:
-            value = self.ba >> 16 << CS1_UAE_SHIFT & CS1_UAE_MASK
-            if drive is not None:
-                value |= drive.function << CS1_FNC_SHIFT | CS1_DVA
-            for flag, bit in ((self.ie, CS1_IE), (self.done, CS1_DONE),
-                              (self.transfer_error or self.cs2 & CS2_ERR, CS1_TRE),
-                              (self.special_condition, CS1_SC)):
-                if flag:
-                    value |= bit
-            return value
-        if reg == RPAS:
-            return sum(1 << unit for unit, d in enumerate(self.drives) if d.attention)
-        if drive is None:
-            return 0
+    def _clear_attention(self, mask: int) -> None:
+        for unit, drive in enumerate(self.drives):
+            if mask >> unit & 1:
+                drive.attention = False
+
+    def _drive_cs1(self) -> int:
+        return self._drive.function << CS1_FNC_SHIFT
+
+    def _read_drive(self, reg: int) -> int:
         if reg == RPLA:                  # the disk turns: some sector is under the heads
-            return self._clock.cycle // SEARCH_CYCLES % drive.geometry.sectors << 6
-        return drive.read_register(reg, self.cs2 & CS2_UNIT_MASK)
+            return self._clock.cycle // SEARCH_CYCLES % self._drive.geometry.sectors << 6
+        return self._drive.read_register(reg, self.cs2 & CS2_UNIT_MASK)
 
-    def read_byte(self, offset: int) -> int:
-        word = self.read_word(offset)
-        return word >> 8 if offset & 1 else word & 0o377
-
-    def write_word(self, offset: int, value: int) -> None:
-        self._write(offset, value, low=True, high=True)
-
-    def write_byte(self, offset: int, value: int) -> None:
-        if offset & 1:
-            self._write(offset & ~1, value << 8, low=False, high=True)
+    def _write_drive(self, reg: int, value: int) -> None:
+        if self._drive.busy:
+            self._drive.set_error(ER1_RMR)
         else:
-            self._write(offset, value, low=True, high=False)
-
-    def _write(self, reg: int, value: int, *, low: bool, high: bool) -> None:
-        """Write a register, or one byte of it (then the rest of `value` is 0)."""
-        def merge(old: int) -> int:
-            return (value if low else old) & 0o377 | (value if high else old) & 0o177400
-
-        if reg == RHCS1:
-            self._write_cs1(value, low=low, high=high)
-        elif reg == RHWC:
-            self.wc = merge(self.wc)
-        elif reg == RHBA:
-            self.ba = self.ba & 0o17600000 | merge(self.ba & 0o177777) & ~1
-        elif reg == RHCS2:
-            if value & CS2_CLR:
-                self.reset()
-            else:
-                self.cs2 = self.cs2 & ~CS2_RW | merge(self.cs2) & CS2_RW
-        elif reg == RHDB:
-            self.db = merge(self.db)
-        elif reg == RHBAE:
-            if low:
-                self.ba = self.ba & 0o177777 | (value & 0o77) << 16
-        elif reg == RHCS3:
-            if low:
-                self.cs3 = self.cs3 & ~CS3_RW | value & CS3_RW & ~CS1_IE
-                self.ie = bool(value & CS1_IE)
-        elif reg == RPAS:
-            for unit, drive in enumerate(self.drives):
-                if value >> unit & 1:
-                    drive.attention = False
-        else:                            # drives do not see that it is a byte write
-            selected = self._selected()
-            if selected is not None and selected.busy:
-                selected.set_error(ER1_RMR)
-            elif selected is not None:
-                selected.write_register(reg, value)
-
-    def _write_cs1(self, value: int, *, low: bool, high: bool) -> None:
-        if value & CS1_TRE:
-            self._clear_errors()
-        if high and self.done:
-            extension = (value & CS1_UAE_MASK) >> CS1_UAE_SHIFT
-            self.ba = self.ba & ~(3 << 16) | extension << 16
-        if not low:
-            return
-        if value & CS1_DONE and value & CS1_IE:
-            self.interrupt = True
-        self.ie = bool(value & CS1_IE)
-        function = (value & CS1_FNC_MASK) >> CS1_FNC_SHIFT
-        is_transfer = bool(value & CS1_GO) and function >= FNC_WRITE_CHECK
-        if is_transfer and not self.done:
-            self.cs2 |= CS2_PGE
-            return
-        drive = self._selected()
-        if drive is None:
-            return
-        if drive.busy:
-            drive.set_error(ER1_RMR)
-            return
-        drive.function = function
-        if value & CS1_GO and self._start(drive, function) and is_transfer:
-            self._clear_errors()
-            self.done = False
-            self._unit = self.cs2 & CS2_UNIT_MASK
-
-    def _clear_errors(self) -> None:
-        self.transfer_error = False
-        self.cs2 &= ~CS2_ERR
-        self.cs3 &= ~CS3_ERR
+            self._drive.write_register(reg, value)
 
     # -- commands ------------------------------------------------------------------------
+    def _command(self, function: int, go: bool) -> bool:
+        drive = self._drive
+        if drive.busy:
+            drive.set_error(ER1_RMR)
+            return False
+        drive.function = function
+        if not go:
+            return False
+        if function in _TRANSFERS:
+            self._unit = self.cs2 & CS2_UNIT_MASK
+        return self._start(drive, function)
+
     def _start(self, drive: RPDrive, function: int) -> bool:
         """Give a drive a command. False if it refuses, with its attention set."""
         drive.attention = False
@@ -485,10 +346,9 @@ class RH70(BusDevice):
             drive.busy_until = None
             if drive.transferring:
                 if drive.function == FNC_WRITE_HEADER:
-                    self._finish()
+                    self._end_transfer()
                 else:
                     self._load_sector(drive)
-                    self._active = True
                 continue
             if drive.function == FNC_OFFSET:
                 drive.offset_mode = True
@@ -500,90 +360,46 @@ class RH70(BusDevice):
 
     # -- data transfer ----------------------------------------------------------------------
     def _load_sector(self, drive: RPDrive) -> None:
-        """Fill the sector buffer. A partly written sector ends in zeros."""
-        self._buffer = bytearray(RP_SECTOR) if drive.function == FNC_WRITE \
-            else bytearray(drive.read_sector())
-        self._position = 0
+        """Move the words of one sector. A partly written one ends in zeros."""
+        if drive.function == FNC_WRITE:
+            self._move(bytearray(RP_SECTOR), FROM_MEMORY)
+        else:
+            self._move(bytearray(drive.read_sector()),
+                       COMPARE if drive.function == FNC_WRITE_CHECK else TO_MEMORY)
 
-    def dma_request(self) -> bool:
-        return self._active
-
-    def tick(self) -> None:
-        """Move one word: one stolen bus cycle."""
-        if not self._active:
-            return
+    def _buffer_done(self, stop: bool) -> None:
         drive = self.drives[self._unit]
-        at = 2 * self._position
-        try:
-            if drive.function in (FNC_READ, FNC_READ_HEADER):
-                self._dma.write_word(self.ba, self._buffer[at] | self._buffer[at + 1] << 8)
-            else:
-                self.db = self._dma.read_word(self.ba)
-                if drive.function == FNC_WRITE:
-                    self._buffer[at:at + 2] = self.db.to_bytes(2, "little")
-                elif self.db != self._buffer[at] | self._buffer[at + 1] << 8:
-                    self.cs2 |= CS2_WCE
-                    self.cs3 |= CS3_WCE
-        except BusInit:
-            self.cs2 |= CS2_NEM
-            self._finish()
-            return
-        if not self.cs2 & CS2_UAI:
-            self.ba = self.ba + 2 & 0o17777777
-        self.wc = self.wc + 1 & 0o177777
-        self._position += 1
-        stop = self.wc == 0 or bool(self.cs2 & CS2_WCE)
-        if stop or self._position == WORDS_PER_SECTOR:
-            if drive.function == FNC_WRITE:
-                drive.write_sector(bytes(self._buffer))
-            drive.next_sector()
-            if stop:
-                self._finish()
-            elif drive.last_sector:
-                drive.set_error(ER1_AOE)
-                self._finish()
-            else:
-                self._load_sector(drive)
+        if drive.function == FNC_WRITE:
+            drive.write_sector(bytes(self._buffer))
+        drive.next_sector()
+        if stop:
+            self._end_transfer()
+        elif drive.last_sector:
+            drive.set_error(ER1_AOE)
+            self._end_transfer()
+        else:
+            self._load_sector(drive)
 
-    def _finish(self) -> None:
-        """End the data transfer; errors noted so far become a transfer error."""
-        drive = self.drives[self._unit]
-        drive.transferring = False
-        self._active = False
-        self.transfer_error = bool(self.cs2 & CS2_ERR or drive.er1)
-        self.done = True
-        self.interrupt = self.ie
+    def _end_transfer(self) -> None:
+        self._finish(error=self.drives[self._unit].er1 != 0)
 
-    # -- interrupts ---------------------------------------------------------------------------
-    def interrupt_pending(self) -> tuple[int, int] | None:
-        if self.interrupt or self.ie and self.done and self.special_condition:
-            return VECTOR_RP, BR_LEVEL
-        return None
-
-    def interrupt_acknowledged(self, vector: int) -> None:
-        """Clearing IE drops the request, so the next one is always a new one."""
-        self.ie = False
-        self.interrupt = False
+    def _finish(self, error: bool = False) -> None:
+        self.drives[self._unit].transferring = False
+        super()._finish(error)
 
     # -- snapshot contract (§15) ------------------------------------------------------------------
-    _STATE = ("base", "ie", "done", "transfer_error", "wc", "ba", "cs2", "cs3", "db", "interrupt",
-              "_unit", "_active", "_position")
-
     def serialize(self) -> dict[str, Any]:
-        return {name.lstrip("_"): getattr(self, name) for name in self._STATE} | {
-            "buffer": bytes(self._buffer).hex(),
-            "drives": [drive.serialize() for drive in self.drives]}
+        return super().serialize() | {
+            "unit": self._unit, "drives": [drive.serialize() for drive in self.drives]}
 
     def deserialize(self, state: dict[str, Any]) -> None:
-        """The disk images themselves are attached by the caller (main.py)."""
-        for key in (*(name.lstrip("_") for name in self._STATE), "buffer", "drives"):
+        super().deserialize(state)
+        for key in ("unit", "drives"):
             if key not in state:
                 raise ValueError(f"RH70 snapshot missing {key!r}")
         if len(state["drives"]) != len(self.drives):
             raise ValueError(f"the snapshot has {len(state['drives'])} RP drives, "
                              f"this machine {len(self.drives)}")
-        for name in self._STATE:
-            setattr(self, name, state[name.lstrip("_")])
-        self._buffer = bytearray(bytes.fromhex(state["buffer"]))
+        self._unit = state["unit"]
         for drive, saved in zip(self.drives, state["drives"], strict=True):
             drive.deserialize(saved)

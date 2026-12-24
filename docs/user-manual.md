@@ -31,11 +31,12 @@ eleven13 --gui                               # GUI only: everything chosen in th
 | `--rl IMAGE` | Attach an RL01/RL02 image to the RL11 at 174400 (repeatable). Raw 256-byte sectors; any 256-aligned file up to RL02 capacity autosizes and zero-pads (SIMH AUTOSIZE, §16). RL images take this flag, not `--disk`, so partial RK05 files stay unambiguous. A missing file becomes a blank RL02. | post-M8 |
 | `--rp IMAGE` | Attach an RP04, RP06, RP07, RM03 or RM05 image to the RH70 at 176700 (repeatable). The size says which drive it is; a shorter file is padded, and a missing file becomes a blank RP06. | |
 | `--tape TAP` | Attach a SIMH `.tap` magtape (§16), or a `.tpc` one (read-only), to the TM11 at 172520 (Unibus) or the TQK11 MSCP controller at 174500 (Q-Bus, 11/94 default). Only the first tape is used: there is one drive. | post-M8 |
+| `--tu TAP` | Attach a `.tap` or `.tpc` magtape to a TU45 drive on the 11/70's second Massbus controller, at 172440, instead of a TM11 (repeatable, up to 8 drives). RSX-11D's system generation needs it. | |
 | `--papertape PT` | Attach a PC11 paper tape (SIMH `.pt` = raw byte stream, read-only in v1, §16) to the PC11 at 177550. | post-M8 |
 | `--console {vt100,vt52,la36,odt}` | Terminal frontend (default `vt100`): a real VT100/VT52 escape-sequence state machine, or the LA36 hardcopy; `odt` is the plain text console. | M7 |
 | `--gui` | Launch the optional tkinter GUI **with no other flags**: a setup form (machine, RAM, disk/tape/paper-tape/boot-ROM files, snapshot save/restore, throttle/debug/vt11, power-fail cycles) pre-filled from any CLI flags, then the console + instructions panes. Needs stdlib tkinter — see §7. | post-M8 |
 | `--vt11` | Attach a VT11-class vector display at 176600 (DPC/MPR/XPR/YPR + display-list engine) rendering into a pixel framebuffer for the optional pixel backend (§8). | post-M8 |
-| `--boot {rx,rk,rl,rp,mt}` | Boot from drive 0 of the RX01, RK05, RL01/02 or RP controller, or from the TM11 tape: loads its boot block at 000000 and starts it, as a DEC boot ROM would. | |
+| `--boot {rx,rk,rl,rp,mt,mm}` | Boot from drive 0 of the RX01, RK05, RL01/02 or RP controller, or from the TM11 (`mt`) or TU45 (`mm`) tape: loads its boot block at 000000 and starts it, as a DEC boot ROM would. | |
 | `--switches OCT` | Console switch register at 177570 (11/20 and 11/70). Early Unix starts single-user with 173030. | |
 | `--bootrom FILE` | Load an M9312 512-word boot PROM image (spec §13). Without it, a simplified built-in bootstrap is used — documented as **non-authentic**. | M2/M3 |
 | `--config FILE.json` | Per-run overrides (memory size, devices, volumes) layered over the profile; see `pdp11/config/config.json` for the schema example. | M2+ |
@@ -163,7 +164,7 @@ spec §8). It opens on a **setup form** — every option is chosen in the GUI:
 
 - **Machine** dropdown (11/03, 11/20, 11/70, 11/94; pre-selected if `--machine`
   was also given), **RAM size** in octal words (blank = profile max)
-- **Media**: repeatable browse/add lists for `--disk`, `--rk`, `--rl`, `--rp`, `--tape`,
+- **Media**: repeatable browse/add lists for `--disk`, `--rk`, `--rl`, `--rp`, `--tape`, `--tu`,
   `--papertape` — each with a **Recent ▾** dropdown fed by
   `~/.eleven13_recent_images.json` (updated automatically on every Start,
   most-recent first, capped at 12); a **Boot from** choice (`--boot`); a boot-ROM picker (`--bootrom`); snapshot

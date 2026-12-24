@@ -95,7 +95,9 @@ pdp11/
 │   ├── rk11_rk05.py          # RK05 cartridge disk + RK11 controller
 │   ├── rl11.py               # RL01/RL02 disk + RL11 controller
 │   ├── rx11.py               # RX01/RX02 floppy + RX11 controller
-│   ├── rh70_rp.py            # RH70 Massbus controller + RP04/RP06/RP07
+│   ├── rh70.py               # RH70 Massbus controller
+│   ├── rh70_rp.py            # RP04/RP06/RP07 and RM03/RM05 disks on an RH70
+│   ├── rh70_tu.py            # TM02 formatter + TU45 magnetic tapes on an RH70
 │   ├── tm11.py               # TU10 magnetic tape + TM11 controller
 │   ├── tqk11.py              # TK50/TU81 tape via TQK11 (Q-Bus)
 │   ├── pc11.py               # Paper tape reader/punch (PC11)
@@ -292,7 +294,7 @@ class BusDevice(ABC):
 
 - **Unibus:** NPR (DMA) outranks BR (interrupt) grants; daisy-chain order implemented as an ordered device list — priority is slot order, as on the real backplane.
 - **Q-Bus:** BIAK and BDMG grant chains; 18-bit (11/03) or 22-bit (11/94) system address space via map registers; asynchronous operation on the 11/94.
-- **Massbus (11/70):** RH70 controller translates Unibus program I/O to Massbus register space; up to 8 drives (RP04, RP06, RP07, RM03, RM05, chosen by image size) attach beneath it. Drives seek independently of each other; one drive at a time transfers data.
+- **Massbus (11/70):** RH70 controller translates Unibus program I/O to Massbus register space; up to 8 drives (RP04, RP06, RP07, RM03, RM05, chosen by image size) attach beneath it. Drives seek independently of each other; one drive at a time transfers data. A second RH70, at 172440, has a TM02 formatter with up to 8 TU45 tape drives; it replaces the TM11, which has the same vector.
 
 ### 6.2 I/O Page (memory/io_page.py)
 

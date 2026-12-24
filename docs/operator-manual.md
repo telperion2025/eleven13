@@ -21,7 +21,7 @@ distinct from the HALT state. Assembled by the profile, never hard-coded.
 four profiles can run real DEC 173000-series boot code (XXDP boot, TU tape
 boot, RP/RM disk boot ROMs). Without it the emulator falls back to a
 simplified built-in bootstrap, clearly documented as **non-authentic**
-(spec §13). `--boot {rx,rk,rl,rp,mt}` needs no PROM: it loads the boot block of
+(spec §13). `--boot {rx,rk,rl,rp,mt,mm}` needs no PROM: it loads the boot block of
 that disk or tape itself, on all four machines.
 
 ## 2. Console switch / front-panel semantics

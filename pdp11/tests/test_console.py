@@ -337,6 +337,20 @@ def test_console_switches():
         assemble(args, ConsoleTerminal(FakeBackend()))
 
 
+def test_tm11_and_tu45_exclude_each_other(tmp_path):
+    from pdp11.disk_images.container import TapImage
+    paths = [str(tmp_path / name) for name in ("a.tap", "b.tap")]
+    for path in paths:
+        TapImage(path)
+    argv = ["--machine", "11/70", "--tu", paths[0]]
+    board = assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
+    names = [d.name for d in board.devices]
+    assert "TU45" in names and "TM11" not in names
+    with pytest.raises(ValueError, match="same interrupt vector"):
+        assemble(build_arg_parser().parse_args([*argv, "--tape", paths[1]]),
+                 ConsoleTerminal(FakeBackend()))
+
+
 def test_a_third_floppy_is_refused(tmp_path):
     from pdp11.disk_images.container import open_rx01
     argv = ["--machine", "11/03"]
@@ -348,16 +362,18 @@ def test_a_third_floppy_is_refused(tmp_path):
         assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
 
 
-def test_boot_from_tape(tmp_path):
-    """--boot mt loads the second record: the first is the tape's label."""
+@pytest.mark.parametrize(("option", "device", "csr"),
+                         [("--tape", "mt", 0o172522), ("--tu", "mm", 0o172440)])
+def test_boot_from_tape(tmp_path, option, device, csr):
+    """--boot loads the second record of a tape: the first is its label."""
     from pdp11.disk_images.container import frame_tap
     path = tmp_path / "boot.tap"
     path.write_bytes(frame_tap([b"LABEL!", bytes.fromhex("a0000000")]))    # NOP; HALT
     args = build_arg_parser().parse_args(
-        ["--machine", "11/70", "--tape", str(path), "--boot", "mt"])
+        ["--machine", "11/70", option, str(path), "--boot", device])
     board = assemble(args, ConsoleTerminal(FakeBackend()))
     assert board.ram.read_word(0) == 0o000240
-    assert board.cpu.state.R[Reg.R1] == 0o172522
+    assert board.cpu.state.R[Reg.R1] == csr
 
 
 @pytest.mark.parametrize("tape", [None, [b"LABEL!", None]])

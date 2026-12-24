@@ -119,11 +119,12 @@ gates, custom TRACE (level 5) the fetch/decode path (spec §18.3).
   accumulators held as 64-bit integers with the first memory word at the top,
   FPS/FEC/FEA, integer arithmetic with 3 guard bits, and the full 0o17xxxx
   decode. FIS on the 11/03 shares the arithmetic.
-- **RH70/RP** (`pdp11/bus/massbus.py` constants, `pdp11/devices/rh70_rp.py`):
-  the controller (`RH70`) and up to 8 drives (`RPDrive`), whose type follows
-  from the size of the image. Seeks overlap and end through
-  `SystemClock.schedule`; data moves a word at a time in `tick()` through
-  `massbus_host`; interrupts go through 000254 at BR5.
+- **RH70** (`pdp11/bus/massbus.py` constants, `pdp11/devices/rh70.py`):
+  `MassbusController` has the controller registers, moves data a word at a time
+  in `tick()` through `massbus_host`, and interrupts at BR5. Its subclasses add
+  the drives: `RH70` in `rh70_rp.py` has up to 8 disks (`RPDrive`), whose type
+  follows from the size of the image and whose seeks overlap; `TU45` in
+  `rh70_tu.py` has a TM02 formatter with up to 8 magtapes.
 
 ## 7. Module map
 

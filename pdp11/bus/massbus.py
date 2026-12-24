@@ -1,5 +1,5 @@
 """
-Massbus registers and codes (spec §6.1), 11/70 only: the RH70 controller at
+Massbus registers and codes (spec §6.1), 11/70 only: the RH70 disk controller at
 176700 and the disk drives behind it (devices/rh70_rp.py).
 
 The window holds the controller's own registers and, through a fixed map in the
@@ -27,6 +27,17 @@ RH70, the registers of whichever drive RHCS2 <2:0> selects:
 
 Data moves to and from 22-bit physical memory, (RHBAE << 16) | RHBA; the Unibus
 map is not involved.
+
+A second RH70 at 172440 has a TM02 tape formatter with TU45 drives behind it
+(devices/rh70_tu.py). TUTC <2:0> selects the drive. Its other registers:
+
+    172446 TUFC   frame count: two's complement for spacing and writing,
+                  frames read after a read
+    172452 TUFS   formatter status             172454 TUER   error
+    172456 TUAS   attention, bit 0             172460 TUCC   check character
+    172464 TUMR   maintenance                  172466 TUDT   drive type
+    172470 TUSN   serial number                172472 TUTC   tape control
+    172474 TUBAE and 172476 TUCS3, like RHBAE and RHCS3
 
 References: PDP-11/70 Processor Handbook, Massbus chapter; RP06 and RH70
 manuals; SIMH pdp11_rh.c and pdp11_rp.c.
@@ -77,6 +88,9 @@ CS3_ERR = 0o174000
 CS3_RW = CS1_IE | 0o17
 
 # -- function codes (RHCS1 <5:1>) ---------------------------------------------------
+FNC_FIRST_TRANSFER = 0o24    # this and higher codes are data transfers
+
+# Disks
 FNC_NOP = 0o00
 FNC_UNLOAD = 0o01
 FNC_SEEK = 0o02
@@ -88,7 +102,7 @@ FNC_RETURN = 0o07            # return to centreline
 FNC_PRESET = 0o10            # read-in preset
 FNC_PACK_ACK = 0o11
 FNC_SEARCH = 0o14
-FNC_WRITE_CHECK = 0o24       # this and higher codes are data transfers
+FNC_WRITE_CHECK = 0o24
 FNC_WRITE = 0o30
 FNC_WRITE_HEADER = 0o31
 FNC_READ = 0o34
@@ -127,3 +141,58 @@ BR_LEVEL = 5
 SEEK_BASE_CYCLES = 7000
 SEEK_PER_CYL_CYCLES = 56
 SEARCH_CYCLES = 100            # finding the sector once on the cylinder
+
+# -- the tape controller ------------------------------------------------------------
+TU_BASE = 0o172440
+TU_WINDOW = 0o40
+VECTOR_TU = 0o000224
+
+TUFC = 0o06
+TUFS, TUER = 0o12, 0o14
+TUCC, TUMR, TUDT, TUSN, TUTC, TUBAE = 0o20, 0o24, 0o26, 0o30, 0o32, 0o34
+
+# TUCS1 function codes; the others are like the disks'
+FNC_REWIND = 0o03
+FNC_ERASE = 0o12
+FNC_WRITE_MARK = 0o13
+FNC_SPACE_FORWARD = 0o14
+FNC_SPACE_REVERSE = 0o15
+FNC_CHECK_FORWARD = 0o24
+FNC_CHECK_REVERSE = 0o27
+FNC_READ_FORWARD = 0o34
+FNC_READ_REVERSE = 0o37
+
+# TUFS; ATA, ERR, PIP and MOL are the same bits as in RPDS
+FS_BOT = 0o000002            # beginning of tape
+FS_TMK = 0o000004            # tape mark read
+FS_ID = 0o000010             # 1600 bpi identification seen at the start of the tape
+FS_PE = 0o000040             # 1600 bpi
+FS_SSC = 0o000100            # a drive's status changed (rewind finished)
+FS_RDY = 0o000200
+FS_FPR = 0o000400            # formatter present
+FS_WRL = 0o004000            # write locked
+
+# TUER
+TUER_ILF = 0o000001          # illegal function, or drive busy
+TUER_RMR = 0o000004          # register written during a command
+TUER_FER = 0o000020          # invalid tape format
+TUER_FCE = 0o001000          # frame count error: the record was shorter than expected
+TUER_NXF = 0o004000          # command that cannot be carried out here
+TUER_OPI = 0o020000          # no record found
+TUER_UNS = 0o040000          # no tape
+
+# TUTC
+TC_DRIVE_MASK = 0o000007
+TC_FORMAT_SHIFT = 4
+TC_STANDARD = 0o14           # a word is two frames, low byte first
+TC_CORE_DUMP = 0o15          # a word is four frames of 4 bits, lowest first
+TC_DENSITY_SHIFT = 8
+TC_800 = 3
+TC_1600 = 4
+TC_SAC = 0o020000            # drive number was written
+TC_FCS = 0o040000            # frame count was written
+TC_RW = 0o013777
+TC_PRESET = TC_800 << TC_DENSITY_SHIFT | TC_STANDARD << TC_FORMAT_SHIFT
+
+DT_TAPE_TU45 = 0o142012      # not sector addressed, tape, drive present, TU45
+DT_TAPE_NONE = 0o140010      # no such drive

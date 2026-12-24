@@ -140,7 +140,7 @@ def instructions_for(profile: MachineProfile, args: Namespace) -> str:
     lines.append("   if one was set in the setup form, §15).")
     lines.append("")
     media: list[str] = []
-    for flag in ("disk", "rk", "rl", "rp", "tape", "papertape"):
+    for flag in ("disk", "rk", "rl", "rp", "tape", "tu", "papertape"):
         for p in (getattr(args, flag, None) or []):
             media.append(f"  --{flag} {p}")
     if getattr(args, "boot", None):
@@ -190,7 +190,7 @@ def instructions_for(profile: MachineProfile, args: Namespace) -> str:
 def setup_to_argv(*, machine: str, memory: str = "", disks: list[str] | None = None,
                   rks: list[str] | None = None, rls: list[str] | None = None,
                   rps: list[str] | None = None,
-                  tapes: list[str] | None = None,
+                  tapes: list[str] | None = None, tus: list[str] | None = None,
                   paper_tapes: list[str] | None = None, bootrom: str = "",
                   boot: str = "",
                   throttle: bool = False, debug: bool = False, vt11: bool = False,
@@ -214,6 +214,8 @@ def setup_to_argv(*, machine: str, memory: str = "", disks: list[str] | None = N
         argv += ["--rp", r]
     for t in tapes or []:
         argv += ["--tape", t]
+    for t in tus or []:
+        argv += ["--tu", t]
     for p in paper_tapes or []:
         argv += ["--papertape", p]
     if bootrom.strip():
@@ -394,7 +396,8 @@ def run_gui(args: Namespace) -> int:
     rl_lb = media_row(5, "RL01/RL02 images (--rl):", args.rl)
     rp_lb = media_row(6, "RP04/RP06/RP07 images (--rp):", args.rp)
     tape_lb = media_row(7, "Magtapes .tap, .tpc (--tape):", args.tape)
-    pt_lb = media_row(8, "Paper tapes .pt (--papertape):", args.papertape)
+    tu_lb = media_row(8, "TU45 magtapes, 11/70 (--tu):", args.tu)
+    pt_lb = media_row(9, "Paper tapes .pt (--papertape):", args.papertape)
 
     def add_to(lb: tk.Listbox, title: str) -> None:
         path = filedialog.askopenfilename(title=title)
@@ -420,7 +423,7 @@ def run_gui(args: Namespace) -> int:
 
     recent_paths = load_recent()
     for row, lb in ((3, disk_lb), (4, rk_lb), (5, rl_lb), (6, rp_lb),
-                    (7, tape_lb), (8, pt_lb)):
+                    (7, tape_lb), (8, tu_lb), (9, pt_lb)):
         tk.Button(form, text="Browse…", command=partial(add_to, lb, "attach image")).grid(
             row=row, column=3, sticky=tk.W)
         tk.Button(form, text="Remove", command=partial(remove_from, lb)).grid(
@@ -431,34 +434,34 @@ def run_gui(args: Namespace) -> int:
         rvar.trace_add("write", recent_handler(lb, rvar))  # type: ignore[arg-type]
 
     bootrom_var = tk.StringVar(value=args.bootrom or "")
-    tk.Label(form, text="Boot ROM (M9312, --bootrom):").grid(row=9, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=bootrom_var, width=40).grid(row=9, column=1, columnspan=2,
+    tk.Label(form, text="Boot ROM (M9312, --bootrom):").grid(row=10, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=bootrom_var, width=40).grid(row=10, column=1, columnspan=2,
                                                              sticky=tk.W)
     tk.Button(form, text="Browse…",
               command=lambda: bootrom_var.set(
                   filedialog.askopenfilename(title="boot PROM image") or bootrom_var.get())
-              ).grid(row=9, column=3, sticky=tk.W)
+              ).grid(row=10, column=3, sticky=tk.W)
 
     boot_var = tk.StringVar(value=args.boot or NO_BOOT)
-    tk.Label(form, text="Boot from (--boot):").grid(row=10, column=0, sticky=tk.W)
-    tk.OptionMenu(form, boot_var, NO_BOOT, *BOOT_DEVICES).grid(row=10, column=1, sticky=tk.W)
+    tk.Label(form, text="Boot from (--boot):").grid(row=11, column=0, sticky=tk.W)
+    tk.OptionMenu(form, boot_var, NO_BOOT, *BOOT_DEVICES).grid(row=11, column=1, sticky=tk.W)
 
     save_var = tk.StringVar(value=args.save or "")
     restore_var = tk.StringVar(value=args.restore or "")
-    tk.Label(form, text="Snapshot save (--save):").grid(row=11, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=save_var, width=40).grid(row=11, column=1, columnspan=2,
+    tk.Label(form, text="Snapshot save (--save):").grid(row=12, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=save_var, width=40).grid(row=12, column=1, columnspan=2,
                                                           sticky=tk.W)
     tk.Button(form, text="Browse…",
               command=lambda: save_var.set(
                   filedialog.asksaveasfilename(title="snapshot file") or save_var.get())
-              ).grid(row=11, column=3, sticky=tk.W)
-    tk.Label(form, text="Snapshot restore (--restore):").grid(row=12, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=restore_var, width=40).grid(row=12, column=1, columnspan=2,
+              ).grid(row=12, column=3, sticky=tk.W)
+    tk.Label(form, text="Snapshot restore (--restore):").grid(row=13, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=restore_var, width=40).grid(row=13, column=1, columnspan=2,
                                                             sticky=tk.W)
     tk.Button(form, text="Browse…",
               command=lambda: restore_var.set(
                   filedialog.askopenfilename(title="snapshot file") or restore_var.get())
-              ).grid(row=12, column=3, sticky=tk.W)
+              ).grid(row=13, column=3, sticky=tk.W)
 
     throttle_var = tk.BooleanVar(value=args.throttle)
     debug_var = tk.BooleanVar(value=args.debug)
@@ -466,18 +469,18 @@ def run_gui(args: Namespace) -> int:
     for col, (var, label) in enumerate(((throttle_var, "--throttle (real speed)"),
                                         (debug_var, "--debug (debugger shell)"),
                                         (vt11_var, "--vt11 (vector display)"))):
-        tk.Checkbutton(form, text=label, variable=var).grid(row=13, column=col, sticky=tk.W)
+        tk.Checkbutton(form, text=label, variable=var).grid(row=14, column=col, sticky=tk.W)
 
     pf_on = tk.BooleanVar(value=args.powerfail is not None)
     pf_var = tk.StringVar(value="" if args.powerfail is None else f"{args.powerfail:o}")
     pr_on = tk.BooleanVar(value=args.powerrestore is not None)
     pr_var = tk.StringVar(value="" if args.powerrestore is None else f"{args.powerrestore:o}")
     tk.Checkbutton(form, text="--powerfail at octal cycles (vector 000024):", variable=pf_on).grid(
-        row=14, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=pf_var, width=12).grid(row=14, column=1, sticky=tk.W)
-    tk.Checkbutton(form, text="--powerrestore at octal cycles:", variable=pr_on).grid(
         row=15, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=pr_var, width=12).grid(row=15, column=1, sticky=tk.W)
+    tk.Entry(form, textvariable=pf_var, width=12).grid(row=15, column=1, sticky=tk.W)
+    tk.Checkbutton(form, text="--powerrestore at octal cycles:", variable=pr_on).grid(
+        row=16, column=0, sticky=tk.W)
+    tk.Entry(form, textvariable=pr_var, width=12).grid(row=16, column=1, sticky=tk.W)
 
     # ------------------------- session view --------------------------------
     session = tk.Frame(root)
@@ -549,7 +552,8 @@ def run_gui(args: Namespace) -> int:
             machine=machine_var.get(), memory=memory_var.get(),
             disks=list(disk_lb.get(0, tk.END)), rks=list(rk_lb.get(0, tk.END)),
             rls=list(rl_lb.get(0, tk.END)), rps=list(rp_lb.get(0, tk.END)),
-            tapes=list(tape_lb.get(0, tk.END)), paper_tapes=list(pt_lb.get(0, tk.END)),
+            tapes=list(tape_lb.get(0, tk.END)), tus=list(tu_lb.get(0, tk.END)),
+            paper_tapes=list(pt_lb.get(0, tk.END)),
             bootrom=bootrom_var.get(),
             boot="" if boot_var.get() == NO_BOOT else boot_var.get(),
             throttle=throttle_var.get(), debug=debug_var.get(),
@@ -557,7 +561,7 @@ def run_gui(args: Namespace) -> int:
             powerfail=(pf_on.get(), pf_var.get()), powerrestore=(pr_on.get(), pr_var.get()))
         sargs = build_arg_parser().parse_args(argv)
         for media in (sargs.disk or []) + (sargs.rk or []) + (sargs.rl or []) + (sargs.rp or []) \
-                + (sargs.tape or []) + (sargs.papertape or []) \
+                + (sargs.tape or []) + (sargs.tu or []) + (sargs.papertape or []) \
                 + ([sargs.bootrom] if sargs.bootrom else []):
             add_recent(media)
         sargs.gui = False                      # we are already inside the GUI
@@ -604,11 +608,11 @@ def run_gui(args: Namespace) -> int:
             root.destroy()
 
     tk.Button(form, text="Start", font=("Helvetica", 12, "bold"), command=start).grid(
-        row=16, column=0, pady=10, sticky=tk.W)
-    tk.Button(form, text="Quit", command=on_close).grid(row=16, column=1, pady=10, sticky=tk.W)
+        row=17, column=0, pady=10, sticky=tk.W)
+    tk.Button(form, text="Quit", command=on_close).grid(row=17, column=1, pady=10, sticky=tk.W)
     tk.Label(form, text="All numbers octal (§10.1). Media formats auto-detect by size (§16); "
                          "RL and RP images have their own lists.").grid(
-        row=17, column=0, columnspan=4, sticky=tk.W)
+        row=18, column=0, columnspan=4, sticky=tk.W)
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()
