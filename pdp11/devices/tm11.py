@@ -373,6 +373,7 @@ class TM11(BusDevice):
         """Command complete: DONE set; BR5/224 asserts while DONE & IE."""
         self._state = IDLE
         self.mtc |= MTC_DONE
+        self.rearm_interrupt(VECTOR)
         self._update_status()
 
     # -- NPR byte cycle stealing (§5.5/§6.1) -----------------------------------------

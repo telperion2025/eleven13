@@ -43,7 +43,7 @@ from typing import Any, NoReturn
 from pdp11.bus.abstract_bus import BusDevice, BusInit
 from pdp11.bus.qbus import QBus
 from pdp11.bus.unibus import Unibus
-from pdp11.config.profiles import BusErrorModel, BusType, MachineProfile
+from pdp11.config.profiles import BusErrorModel, BusType, CpuCap, MachineProfile
 from pdp11.cpu import interrupts
 from pdp11.cpu.core import CPU
 from pdp11.cpu.mmu import (
@@ -125,6 +125,9 @@ class PSWWindow(BusDevice):
         if "psw" not in state:
             raise ValueError("PSW snapshot missing 'psw' key")
         self._cpu.state.psw.value = state["psw"]
+
+
+ROM_WINDOW_BYTES = 0o1000        # 173000-173777, one boot PROM window (§13)
 
 
 class _DMAFace:
@@ -212,7 +215,9 @@ class SystemBoard:
         self.cpu = CPU(profile, clock)
         self.cpu.bus = self                    # the single MemoryInterface (§4.2)
         self.cpu.devices = self.devices
-        self.io_page.attach(0o177776, PSWWindow(self.cpu, profile))
+        if not profile.has(CpuCap.MPS) or profile.has_mmu:
+            # the LSI-11 has no PSW address, only MTPS/MFPS; software probes for this
+            self.io_page.attach(0o177776, PSWWindow(self.cpu, profile))
         self.cycles_used = 0                   # bus transfers this instruction (§5.6)
         # M5: MMU + Unibus map on has_mmu profiles; register windows attach
         # into the I/O page (addresses in cpu/mmu.py docstring).
@@ -270,12 +275,15 @@ class SystemBoard:
     def _classify_phys(self, pa: int) -> tuple[str, int]:
         """Route a physical address: ('rom'|'io'|'ram'|'none', device addr)."""
         if self.rom is not None:
-            rom_bytes = len(self.rom.data) * 2
-            if self.rom_base <= pa < self.rom_base + rom_bytes:
-                return "rom", pa - self.rom_base
-            if self._io_alias is not None \
-                    and 0o17600000 + self.rom_base <= pa < 0o17600000 + self.rom_base + rom_bytes:
-                return "rom", pa - (0o17600000 + self.rom_base)   # 22-bit mirror
+            offset = pa - self.rom_base
+            if self._io_alias is not None and pa >= 0o17600000:
+                offset -= 0o17600000                              # 22-bit mirror
+            # A real PROM window is 256 words. A 512-word image reaches 174777, which
+            # is where the RL11 lives, so past that point an attached device wins.
+            if 0 <= offset < len(self.rom.data) * 2 and (
+                    offset < ROM_WINDOW_BYTES
+                    or not self.io_page.is_assigned(self.rom_base + offset)):
+                return "rom", offset
         if pa >= self._io_base:
             return "io", 0o160000 + (pa - self._io_base)           # 22-bit I/O page
         if self._io_alias is not None and self._io_alias <= pa < 0o200000:
@@ -430,6 +438,12 @@ class SystemBoard:
         if self.qbus is not None:
             return self.qbus.grant_interrupt()
         return interrupts.pending(self.devices)
+
+    def acknowledge_interrupt(self, vector: int) -> None:
+        """Interrupt acknowledge: the granted device stops requesting (§6.1)."""
+        arbiter = self.unibus if self.unibus is not None else self.qbus
+        if arbiter is not None:
+            arbiter.acknowledge_interrupt(vector)
 
     def service_dma(self) -> int:
         """NPR cycle stealing at word granularity (§5.5/§6.1): grant the bus

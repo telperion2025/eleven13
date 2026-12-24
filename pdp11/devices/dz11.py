@@ -118,6 +118,7 @@ class DZ11(BusDevice):
             if b is not None:
                 self._silo.append((b & RBUF_CHAR) | RBUF_VALID)   # line 0
                 self.csr |= CSR_RDONE
+                self.rearm_interrupt(VECTOR_RX)
                 if len(self._silo) >= SILO_ALARM and self.csr & CSR_SAE:
                     self.csr |= CSR_SA
         self._clock.schedule(INPUT_POLL_CYCLES, self._scan)
@@ -129,6 +130,7 @@ class DZ11(BusDevice):
         if line == 0 and self._terminal is not None:
             self._terminal.write(byte)
         self.csr |= CSR_TRDY
+        self.rearm_interrupt(VECTOR_TX)
         _log.debug("DZ11 tx line %d byte %o complete", line, byte)
 
     # -- register window -------------------------------------------------------
@@ -192,13 +194,18 @@ class DZ11(BusDevice):
             self.write_word(reg, (cur & 0o000377) | ((value & 0o377) << 8))
 
     # -- interrupts (§6.1: polled by the bus arbiter) ---------------------------
-    def interrupt_pending(self) -> tuple[int, int] | None:
+    def interrupt_requests(self) -> list[tuple[int, int]]:
+        requests = []
         if (self.csr & CSR_RIE) and (
                 (self.csr & CSR_SAE and self.csr & CSR_SA) or (self.csr & CSR_RDONE)):
-            return (VECTOR_RX, self.br_level)
+            requests.append((VECTOR_RX, self.br_level))
         if (self.csr & CSR_TIE) and (self.csr & CSR_TRDY):
-            return (VECTOR_TX, self.br_level)
-        return None
+            requests.append((VECTOR_TX, self.br_level))
+        return requests
+
+    def interrupt_pending(self) -> tuple[int, int] | None:
+        requests = self.interrupt_requests()
+        return requests[0] if requests else None
 
     # -- snapshot contract (§15) --------------------------------------------------
     def serialize(self) -> dict[str, Any]:

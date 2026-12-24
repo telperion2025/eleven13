@@ -77,6 +77,27 @@ class BusDevice(ABC):
         """
         return None
 
+    #: Vectors already granted to the CPU whose request line is still up.
+    int_acked: frozenset[int] = frozenset()
+
+    def interrupt_requests(self) -> list[tuple[int, int]]:
+        """Every (vector, ipl) this device is asserting, highest priority
+        first. Devices with two vectors (DL11, PC11, DZ11) override this, so
+        that acknowledging one does not hide the other."""
+        req = self.interrupt_pending()
+        return [] if req is None else [req]
+
+    def interrupt_acknowledged(self, vector: int) -> None:
+        """The CPU took this interrupt. The request stays quiet until the
+        condition drops and returns, or the device calls rearm_interrupt()."""
+        self.int_acked = self.int_acked | {vector}
+
+    def rearm_interrupt(self, vector: int) -> None:
+        """A new event happened (command complete, clock tick): interrupt
+        again even if the DONE bit never dropped in between."""
+        if vector in self.int_acked:
+            self.int_acked = self.int_acked - {vector}
+
     def reset(self) -> None:
         """Handle a CPU RESET instruction / bus-init condition (§6.1).
         Overridden by devices with nontrivial reset state (RK11, RH70...)."""
@@ -95,3 +116,39 @@ class BusDevice(ABC):
         """Restore state previously returned by serialize().
         Implementations must validate keys; a snapshot from a different
         profile version raises ValueError."""
+
+
+class InterruptArbiter:
+    """Interrupt grant logic shared by the Unibus (BR/BG) and the Q-Bus
+    (BIRQ/BIAK): highest level wins, ties go to the lowest slot. A request is
+    granted once; the grant is remembered on the device until it re-requests."""
+
+    level_min = 4        # both buses use levels 4-7 (PSW IPL scale)
+    level_max = 7
+
+    def __init__(self) -> None:
+        self.devices: list[BusDevice] = []       # slot order = daisy-chain order
+        self._granted: BusDevice | None = None
+
+    def grant_interrupt(self) -> tuple[int, int] | None:
+        """Return the winning (vector, level), or None."""
+        best: tuple[int, int] | None = None
+        best_level = -1
+        for dev in self.devices:
+            requests = dev.interrupt_requests()
+            acked = dev.int_acked
+            if acked:                            # forget grants whose request dropped
+                acked = dev.int_acked = acked.intersection(v for v, _ in requests)
+            for vector, level in requests:
+                if vector in acked or not self.level_min <= level <= self.level_max:
+                    continue
+                if level > best_level:           # strictly greater: first max wins
+                    best = (vector, level)
+                    best_level = level
+                    self._granted = dev
+        return best
+
+    def acknowledge_interrupt(self, vector: int) -> None:
+        """The CPU took the interrupt last returned by grant_interrupt()."""
+        if self._granted is not None:
+            self._granted.interrupt_acknowledged(vector)

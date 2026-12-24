@@ -61,9 +61,11 @@ def service(cpu: CPU, req: tuple[int, int] | None) -> bool:
     st = cpu.state
     if ipl <= st.psw.ipl:
         return False                       # masked by current priority
-    # interrupt entry vectors like a trap: PC then PSW pushed, vector loaded;
+    # interrupt entry vectors like a trap: PSW then PC pushed, vector loaded;
     # on MMU machines the vector comes from kernel D space and the stack is
     # the new mode's (traps.enter_vector, §5.5/§5.7)
+    assert cpu.bus is not None
+    cpu.bus.acknowledge_interrupt(vector)
     enter_vector(cpu, vector, st.R[Reg.PC], st.psw.value)
     st.waiting = False                     # WAIT exits on any taken interrupt
     return True

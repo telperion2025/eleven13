@@ -332,6 +332,9 @@ class VT11(BusDevice):
             return (VECTOR_BASE, BR_LEVEL)
         return None
 
+    def interrupt_acknowledged(self, vector: int) -> None:
+        self._int_pending = False             # one interrupt per event
+
     # -- snapshot contract (§15) ------------------------------------------------------
     def serialize(self) -> dict[str, Any]:
         return {"base": self.base, "crt": self.crt, "dpc": self._dpc,

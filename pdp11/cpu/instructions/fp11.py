@@ -181,7 +181,7 @@ class _FPFault(Exception):
 def _trap_if(cpu: CPU, code: int) -> None:
     """Record FP exception `code`; trap through 000244 when enabled (§5.8)."""
     if _fp(cpu).exception(code, cpu.last_instr_addr):
-        traps.trap(cpu, VECTOR_FPE, saved_pc=cpu.last_instr_addr)
+        traps.trap(cpu, VECTOR_FPE)
 
 
 def _lenf(cpu: CPU) -> int:

@@ -25,13 +25,15 @@ Interrupt: vector 000160 at BR5, level-based while DONE & IE (§5.5).
 Transfer model (§5.6, deterministic): word-at-a-time NPR cycle stealing
 like the RK11 — one 256-byte sector buffered, DMA word per tick() through
 the DMAHost face; the word count is two's-complement in RLMP (0 = 65536
-words). The DA auto-increments sector -> head within the cylinder (the
-RL11 never crosses a cylinder mid-transfer). SEEK is RELATIVE: the RLDA
+words). The DA sector field auto-increments and stops at 40 (octal 50): a
+transfer cannot run past the end of a track. It ends there with "header not
+found" and the count left in RLMP, which bootstraps and drivers rely on. The
+heads must already be on the addressed track, or it is not found either. SEEK is RELATIVE: the RLDA
 cylinder field is the offset, bit <2> = outward, bit <4> = head select;
 completion is scheduled after |Δcyl| * SEEK_PER_CYL_CYCLES. GSTA returns
 the drive state in RLMP (RLDA GS bit must be set). WCHK compares memory
-against the pack (CRC error on mismatch). RHDR in v1 returns the DA word
-in RLMP and completes (header queue simplified — flagged §22.4). v1 models
+against the pack (CRC error on mismatch). RHDR returns the current
+cylinder and head in RLMP (sector and header CRC always read 0). v1 models
 drive unit 0 only.
 
 Bit-level corners the spec doesn't pin (full RLDS error set, exact seek
@@ -47,7 +49,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from pdp11.bus.abstract_bus import BusDevice, DMAHost
+from pdp11.bus.abstract_bus import BusDevice, BusInit, DMAHost
 from pdp11.disk_images.container import (
     RL_NUMSC,
     RL_NUMSF,
@@ -68,18 +70,19 @@ RLBAE = 0o10
 RLCS_DRDY = 0o000001
 RLCS_FNC_MASK = 0o000016
 RLCS_FNC_SHIFT = 1
-RLCS_MEX = 0o000030
-RLCS_DRIVE_MASK = 0o000700
+RLCS_MEX = 0o000060
+RLCS_DRIVE_MASK = 0o001400
 RLCS_DRIVE_SHIFT = 8
 RLCS_IE = 0o000100
 RLCS_DONE = 0o000200
 RLCS_INCMP = 0o002000
 RLCS_CRC = 0o004000
-RLCS_DLT = 0o010000
+RLCS_DLT = 0o010000        # data late; with INCMP it means header not found
 RLCS_NXM = 0o020000
 RLCS_DRE = 0o040000
 RLCS_ERR = 0o100000
 RLCS_RW = 0o001776
+RLCS_HNF = RLCS_INCMP | RLCS_DLT
 RLCS_ALLERR = RLCS_ERR | RLCS_DRE | RLCS_NXM | RLCS_DLT | RLCS_CRC | RLCS_INCMP
 
 # functions (RLCS <3:1>)
@@ -107,6 +110,7 @@ RLDA_CYL_SHIFT = 7
 # RLDS drive-state bits returned by GSTA (SIMH RLDS_*)
 RLDS_BHO = 0o000010
 RLDS_HDO = 0o000020
+RLDS_HEAD = 0o000100       # head currently selected
 RLDS_LOCK = 0o000005       # state field value "lock on"
 RLDS_RL02 = 0o000200
 RLDS_DSE = 0o000400
@@ -131,17 +135,6 @@ def decode_rlda(da: int) -> tuple[int, int, int]:
             da & RLDA_SECT_MASK)
 
 
-def next_rlda(da: int, max_cyl: int) -> int:
-    """Auto-increment DA across sectors then heads, never leaving the
-    cylinder (the RL11 constraint, SIMH rl.c)."""
-    cyl, head, sect = decode_rlda(da)
-    sect += 1
-    if sect >= RL_NUMSC:
-        sect = 0
-        head = 1 - head
-    return ((cyl << RLDA_CYL_SHIFT) | (head * RLDA_HD) | sect) & 0o177777
-
-
 class RLDrive:
     """One RL01/RL02 drive unit behind the RL11: geometry, head position,
     sector I/O against the raw container (§16)."""
@@ -149,6 +142,7 @@ class RLDrive:
     def __init__(self, image: RawDiskImage | None = None) -> None:
         self.image = image
         self.cylinder = 0
+        self.head = 0
         self.sectors_read = 0
         self.sectors_written = 0
 
@@ -234,7 +228,7 @@ class RL11(BusDevice):
 
     def _drdy(self) -> bool:
         """DRDY: the selected drive is ready (loaded, not seeking/active)."""
-        return self.drive.loaded and not self._active
+        return self.drive.loaded and not self._active and bool(self.rlcs & RLCS_DONE)
 
     # -- register window ---------------------------------------------------------
     def read_word(self, offset: int) -> int:
@@ -310,7 +304,9 @@ class RL11(BusDevice):
         elif fct == FNC_GSTA:
             self._get_status()
         elif fct == FNC_RHDR:
-            self.rlmp = self.rlda & 0o177777   # v1: header = DA word (flagged §22.4)
+            # header of the sector under the heads: drivers seek relative to this
+            self.rlmp = (self.drive.cylinder << RLDA_CYL_SHIFT) \
+                | (RLDA_HD if self.drive.head else 0)
             self._rlmp1 = 0
             self._rlmp2 = 0
             self._complete()
@@ -327,6 +323,7 @@ class RL11(BusDevice):
         else:
             target = max(curr - offs, 0)
         self._seek_target = target
+        self.drive.head = 1 if self.rlda & RLDA_SK_HD else 0
         dist = abs(target - curr) or 1
         self._clock.schedule(dist * SEEK_PER_CYL_CYCLES, self._seek_done)
 
@@ -343,6 +340,8 @@ class RL11(BusDevice):
         if self.rlda & RLDA_GS_CLR:
             self.rlcs &= ~RLCS_ALLERR
         word = RLDS_LOCK | RLDS_BHO | RLDS_HDO
+        if self.drive.head:
+            word |= RLDS_HEAD
         if self.drive.is_rl02:
             word |= RLDS_RL02
         if not self.drive.loaded:
@@ -353,12 +352,11 @@ class RL11(BusDevice):
     def _begin_transfer(self, fct: int) -> None:
         """Data command: validate address, set up the two's-complement word
         count from RLMP, prime the sector buffer, assert NPR."""
-        try:
-            self.drive.check_address(self.rlda)
-        except ValueError:
-            self.rlcs |= RLCS_INCMP | RLCS_DRE
-            self._complete()
+        cyl, _, sect = decode_rlda(self.rlda)
+        if cyl != self.drive.cylinder or cyl >= self.drive.max_cyl or sect >= RL_NUMSC:
+            self._fail(RLCS_HNF)
             return
+        self.drive.head = 1 if self.rlda & RLDA_HD else 0
         self._writing = fct == FNC_WRITE
         self._wchk = fct == FNC_WCHK
         n = (0o200000 - self.rlmp) & 0o177777
@@ -367,8 +365,15 @@ class RL11(BusDevice):
         self._buf_pos = 0
         self._active = True
 
+    def _fail(self, bits: int) -> None:
+        """End the current command with error `bits` set."""
+        self._active = False
+        self.rlcs |= RLCS_ERR | bits
+        self._complete()
+
     def _complete(self) -> None:
         self.rlcs |= RLCS_DONE
+        self.rearm_interrupt(VECTOR)
 
     # -- NPR cycle stealing (§5.5/§6.1) ----------------------------------------------
     def dma_request(self) -> bool:
@@ -380,6 +385,13 @@ class RL11(BusDevice):
         while words remain."""
         if not self._active:
             return
+        try:
+            self._move_word()
+        except BusInit:                       # DMA ran into nonexistent memory
+            self.rlmp = (self.rlmp + self._buf_pos) & 0o177777
+            self._fail(RLCS_NXM)
+
+    def _move_word(self) -> None:
         i = self._buf_pos
         if self._wchk:
             w_mem = self._bus.read_word(self._xma())
@@ -394,14 +406,19 @@ class RL11(BusDevice):
             w = self._buffer[2 * i] | (self._buffer[2 * i + 1] << 8)
             self._bus.write_word(self._xma(), w)
         self.rlba = (self.rlba + 2) & 0o177777
+        if self.rlba == 0:                    # carry into the extension bits
+            self.rlbae = (self.rlbae + 1) & 0o77
+            self.rlcs = (self.rlcs & ~RLCS_MEX) | ((self.rlbae & 0o3) << 4)
         self._buf_pos = i + 1
         self._remaining -= 1
         if self._remaining == 0 or self._buf_pos >= WORDS_PER_SECTOR:
             if self._writing:
                 self.drive.write_sector(self.rlda, bytes(self._buffer))
             self.rlmp = (self.rlmp + self._buf_pos) & 0o177777
-            self.rlda = next_rlda(self.rlda, self.drive.max_cyl)
-            if self._remaining > 0:
+            self.rlda = (self.rlda + 1) & 0o177777      # sector 40 = past the track
+            if self._remaining > 0 and (self.rlda & RLDA_SECT_MASK) >= RL_NUMSC:
+                self._fail(RLCS_HNF)
+            elif self._remaining > 0:
                 self._buffer = bytearray(self.drive.read_sector(self.rlda))
                 self._buf_pos = 0
             else:
@@ -426,7 +443,7 @@ class RL11(BusDevice):
                 "active": self._active, "writing": self._writing, "wchk": self._wchk,
                 "buf_pos": self._buf_pos, "remaining": self._remaining,
                 "buffer": bytes(self._buffer).hex(),
-                "drive_cylinder": self.drive.cylinder,
+                "drive_cylinder": self.drive.cylinder, "drive_head": self.drive.head,
                 "sectors_read": self.drive.sectors_read,
                 "sectors_written": self.drive.sectors_written,
                 "image_path": self.drive.image.path if self.drive.image else None,
@@ -435,7 +452,7 @@ class RL11(BusDevice):
     def deserialize(self, state: dict[str, Any]) -> None:
         keys = ("base", "rlcs", "rlba", "rlda", "rlmp", "rlmp1", "rlmp2",
                 "rlbae", "active", "writing", "wchk", "buf_pos", "remaining",
-                "buffer", "drive_cylinder", "sectors_read", "sectors_written",
+                "buffer", "drive_cylinder", "drive_head", "sectors_read", "sectors_written",
                 "image_path", "seek_target")
         for key in keys:
             if key not in state:
@@ -455,6 +472,7 @@ class RL11(BusDevice):
         self._remaining = state["remaining"]
         self._buffer = bytearray(bytes.fromhex(state["buffer"]))
         self.drive.cylinder = state["drive_cylinder"]
+        self.drive.head = state["drive_head"]
         self.drive.sectors_read = state["sectors_read"]
         self.drive.sectors_written = state["sectors_written"]
         self._seek_target = state["seek_target"]

@@ -60,6 +60,11 @@ class IOPPage:  # (name kept short; "page" is the DEC term, not VM paging)
                 return dev, off - start
         raise BusInit(f"unassigned I/O address octal {oct(addr)}")
 
+    def is_assigned(self, addr: int) -> bool:
+        """True when a device window covers physical address `addr`."""
+        off = addr - self._base
+        return any(start <= off < start + size for start, size, _ in self._ranges)
+
     # -- bus facade ---------------------------------------------------------
     def read_word(self, addr: int) -> int:
         """Read a 16-bit I/O-space word at physical address `addr`."""

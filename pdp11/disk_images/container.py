@@ -7,7 +7,7 @@ M3 implements the raw disk containers:
 
 | Format      | Bytes/sector | Layout                                        |
 |-------------|--------------|-----------------------------------------------|
-| RK05 (SIMH) | 512          | raw sector stream, 4879 sectors, no header    |
+| RK05 (SIMH) | 512          | raw sector stream, 4872 sectors, no header    |
 | RX01        | 128          | raw, 77 tracks x 26 sectors                   |
 
 (SIMH .tap magtape and PC11 .pt land with their device milestones M8;
@@ -22,7 +22,8 @@ The ".hp"-style header mentioned in §16 is a VAX/SIMH-hp artifact, not used
 by SIMH's PDP-11 RP containers — flagged in docs/acceptance-checklist.md.
 
 RK05 geometry (spec §16): 2 surfaces x 203 cylinders x 12 sectors of 512
-bytes, raw stream, 4879 sectors total.
+bytes, raw stream, 4872 sectors total. (The spec's figure of 4879 is an
+arithmetic slip; images eleven13 wrote at that size are still accepted.)
 """
 
 from __future__ import annotations
@@ -36,7 +37,8 @@ _log = logging.getLogger(__name__)
 # Geometry constants — decimal byte/sector counts are off-metal (§10.1),
 # sector counts are octal where the spec states them octal.
 RK05_SECTOR = 512
-RK05_SECTORS = 4879                 # 2 surfaces x 203 cylinders x 12 sectors (spec §16)
+RK05_SECTORS = 4872                 # 2 surfaces x 203 cylinders x 12 sectors
+RK05_SECTORS_OLD = 4879             # size written by earlier eleven13 versions
 RK05_SURFACES = 2
 RK05_CYLINDERS = 203
 RK05_SECTORS_PER_TRACK = 12
@@ -87,6 +89,7 @@ class RawDiskImage:
         self.sector_size = sector_size
         self.sector_count = sector_count
         self.data = bytearray()
+        self._dirty: set[int] = set()       # sectors written since the last flush
         if os.path.exists(path):
             with open(path, "rb") as fh:
                 self.data = bytearray(fh.read())
@@ -104,7 +107,8 @@ class RawDiskImage:
                         f"got {len(self.data)} — wrong container format? (§16)")
         else:
             self.data = bytearray(sector_size * sector_count)   # blank pack
-            self.flush()
+            with open(path, "wb") as fh:
+                fh.write(self.data)
         _log.info("container %s: %d sectors x %d bytes", path, sector_count, sector_size)
 
     def read_sector(self, n: int) -> bytes:
@@ -122,16 +126,27 @@ class RawDiskImage:
             raise ValueError(f"sector payload must be {self.sector_size} bytes")
         off = n * self.sector_size
         self.data[off:off + self.sector_size] = payload
+        self._dirty.add(n)
 
     def flush(self) -> None:
-        """Write the image back to disk, losslessly (raw bytes, §16)."""
-        with open(self.path, "wb") as fh:
-            fh.write(self.data)
+        """Write the changed sectors back in place (raw bytes, §16)."""
+        if not self._dirty:
+            return
+        with open(self.path, "r+b") as fh:
+            for n in sorted(self._dirty):
+                off = n * self.sector_size
+                fh.seek(off)
+                fh.write(self.data[off:off + self.sector_size])
+        self._dirty.clear()
 
 
 def open_rk05(path: str) -> RawDiskImage:
-    """Open an RK05 (SIMH) container: raw 512-byte sectors, 4879 of them."""
-    return RawDiskImage(path, RK05_SECTOR, RK05_SECTORS)
+    """Open an RK05 (SIMH) container: raw 512-byte sectors, 4872 of them. A
+    shorter image, such as an RT-11 distribution kit cut off after its last
+    file, is zero-padded in memory."""
+    if os.path.exists(path) and os.path.getsize(path) == RK05_SECTOR * RK05_SECTORS_OLD:
+        return RawDiskImage(path, RK05_SECTOR, RK05_SECTORS_OLD)
+    return RawDiskImage(path, RK05_SECTOR, RK05_SECTORS, pad_short=True)
 
 
 def open_rx01(path: str) -> RawDiskImage:
@@ -343,7 +358,7 @@ def open_disk_image(path: str) -> RawDiskImage:
         _log.info("container %s not found — creating a blank RK05 pack", path)
         return open_rk05(path)
     size = os.path.getsize(path)
-    if size == RK05_SECTOR * RK05_SECTORS:
+    if size in (RK05_SECTOR * RK05_SECTORS, RK05_SECTOR * RK05_SECTORS_OLD):
         return open_rk05(path)
     if size == RX01_SECTOR * RX01_SECTORS:
         return open_rx01(path)
@@ -355,4 +370,4 @@ def open_disk_image(path: str) -> RawDiskImage:
         f"{path}: {size} bytes matches no supported container format "
         f"(§16: RK05={RK05_SECTOR * RK05_SECTORS}, RX01={RX01_SECTOR * RX01_SECTORS}, "
         f"RP06={RP_SECTOR * RP06_SECTORS}, RP07={RP_SECTOR * RP07_SECTORS}; "
-        f"RL01/RL02 images go via --rl)")
+        f"RL01/RL02 images go via --rl, short RK05 images via --rk)")

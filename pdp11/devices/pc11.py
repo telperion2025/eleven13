@@ -158,25 +158,33 @@ class PC11(BusDevice):
         self.prs &= ~BUSY
         if self.tape is None or self._pos >= len(self.tape.data):
             self.prs |= ERR | DONE          # out of tape
+            self.rearm_interrupt(VECTOR_RX)
             _log.info("PC11 reader out of tape")
             return
         self.prb = self.tape.data[self._pos] & 0o377
         self._pos += 1
         self.prs = (self.prs | DONE) & ~ERR
+        self.rearm_interrupt(VECTOR_RX)
 
     def _punch_frame(self) -> None:
         """One punch frame: append PPB to the in-memory punch tape (§16
         read-only: the container is not written)."""
         self._punch.append(self.ppb & 0o377)
         self.pps |= DONE
+        self.rearm_interrupt(VECTOR_TX)
 
     # -- interrupts (§6.1) -----------------------------------------------------------
-    def interrupt_pending(self) -> tuple[int, int] | None:
+    def interrupt_requests(self) -> list[tuple[int, int]]:
+        requests = []
         if (self.prs & DONE) and (self.prs & IE):
-            return (VECTOR_RX, BR_LEVEL)
+            requests.append((VECTOR_RX, BR_LEVEL))
         if (self.pps & DONE) and (self.pps & IE):
-            return (VECTOR_TX, BR_LEVEL)
-        return None
+            requests.append((VECTOR_TX, BR_LEVEL))
+        return requests
+
+    def interrupt_pending(self) -> tuple[int, int] | None:
+        requests = self.interrupt_requests()
+        return requests[0] if requests else None
 
     # -- snapshot contract (§15) ------------------------------------------------------
     def serialize(self) -> dict[str, Any]:

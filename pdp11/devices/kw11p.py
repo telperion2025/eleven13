@@ -119,6 +119,7 @@ class KW11P(BusDevice):
             self.csr |= ERR | DONE
         else:
             self.csr |= DONE
+        self.rearm_interrupt(VECTOR)
         _log.debug("KW11-P zero crossing (csr=%o)", self.csr)
         if self.csr & MODE:
             delay = self._delay()

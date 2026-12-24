@@ -35,6 +35,7 @@ DEC_REG_NUM = 0o07    # mask covering register bits <2:0> of an operand specifie
 
 WORD_MASK = 0o177777  # PDP-11 arithmetic is always modulo 0o200000 (16-bit)
 BYTE_MASK = 0o377
+OP_RTT = 0o000006
 SIGN_BIT = 0o100000   # bit 15: the sign of a 16-bit word
 
 # Per-instruction BASE bus-cycle cost keyed by opcode group (op_word >> 12),
@@ -78,6 +79,9 @@ class MemoryInterface(Protocol):
         """Bus arbitration result (vector, ipl) or None — the CPU asks the
         BUS, never the devices directly (§6.1)."""
         ...
+    def acknowledge_interrupt(self, vector: int) -> None:
+        """Tell the bus that the CPU took the interrupt it last granted."""
+        ...
     def service_dma(self) -> int:
         """NPR cycle stealing at word granularity (§5.5/§6.1): returns the
         number of bus cycles stolen from the CPU by DMA this instruction."""
@@ -89,8 +93,7 @@ Handler = Callable[["CPU"], None]
 
 class OpEntry(NamedTuple):
     """One registered opcode: masked pattern, handler, capability tag, and
-    the operand format used to skip the instruction when the profile lacks
-    the capability (§5.4 no-op path consumes operands, it never executes)."""
+    the operand format (documentation for the disassembler and tests)."""
     mask: int
     pattern: int
     fn: Handler
@@ -141,9 +144,9 @@ def resolve_operand(state: CPUState, bus: MemoryInterface, operand_halfword: int
         return state.R[reg]
     if mode == 2:                                     # (Rn)+ autoincrement
         addr = state.R[reg]
-        # byte mode increments by 1 — EXCEPT for PC, whose literal is always
-        # a full word: mode 2 with R7 is the immediate constant (§5.2)
-        inc = 1 if (is_byte and reg != Reg.PC) else 2
+        # byte mode steps by 1 — EXCEPT for SP and PC, which always stay
+        # word aligned (mode 2 with R7 is the immediate constant, §5.2)
+        inc = 1 if (is_byte and reg < Reg.SP) else 2
         state.R[reg] = (addr + inc) & WORD_MASK
         return addr
     if mode == 3:                                     # @(Rn)+ autoinc-deferred
@@ -151,7 +154,8 @@ def resolve_operand(state: CPUState, bus: MemoryInterface, operand_halfword: int
         state.R[reg] = (addr + 2) & WORD_MASK         # indirection is always a word
         return bus.read_word(addr)                    # PC special-case: absolute address
     if mode == 4:                                     # -(Rn) autodecrement (push on SP)
-        addr = (state.R[reg] - 2) & WORD_MASK
+        dec = 1 if (is_byte and reg < Reg.SP) else 2  # same rule as mode 2
+        addr = (state.R[reg] - dec) & WORD_MASK
         state.R[reg] = addr
         return addr
     if mode == 5:                                     # @-(Rn) autodec-deferred (pop on SP)
@@ -257,7 +261,12 @@ class CPU:
         # NPR cycle stealing FIRST — it outranks BR (§6.1). The stolen cycles
         # are the DMA words' bus transfers, already counted in cycles_used.
         bus.service_dma()
-        if interrupts.service(self, bus.poll_interrupt()):  # then the BR grant
+        try:
+            interrupted = interrupts.service(self, bus.poll_interrupt())  # then the BR grant
+        except BusInit:
+            st.halted = True                  # stack or vector unreachable: CPU stops
+            return
+        if interrupted:
             # interrupt taken between instructions (§5.5): vector fetch cost only
             cost = COSTS[0o00] + bus.cycles_used
         elif st.waiting:
@@ -275,13 +284,12 @@ class CPU:
                 self.op_trace.append(op_word)  # §18.3 crash-dump trace
                 entry = self._lookup(op_word)
                 if entry is None:
-                    # Reserved opcode -> trap through 000010. The KD11-B
-                    # (11/20) instead NO-OPs the microcoded-only opcodes —
-                    # the capability matrix (§5.4) decides, not a model check.
+                    # Reserved opcode -> trap through 000010.
                     traps.reserved_instruction(self)
                     trapped = True
                 elif entry.caps != "BASE" and not self.profile.has(CpuCap[entry.caps]):
-                    self._missing_cap(op_word, entry)
+                    # option not fitted: reserved, vector 000010 (§5.4)
+                    traps.reserved_instruction(self)
                     trapped = True
                 else:
                     entry.fn(self)
@@ -291,53 +299,20 @@ class CPU:
                 # (000250 when MMR0 TENB is set, else 000004 — cpu/mmu.py).
                 try:
                     if isinstance(exc, MMUAbort) and exc.vector != 0o000004:
-                        traps.trap(self, exc.vector, instr_addr)
+                        traps.trap(self, exc.vector)
                     else:
-                        traps.bus_error(self, instr_addr)
+                        traps.bus_error(self)
                 except BusInit:
                     # double fault: the vector fetch/stack push faulted too —
                     # the real 11/70 stops the CPU here (§22.4)
                     st.halted = True
                 trapped = True
-            if not trapped and not st.halted and st.psw.get(PSW.T):
+            if not trapped and not st.halted and st.psw.get(PSW.T) \
+                    and op_word != OP_RTT:            # RTT defers the trace by one
                 traps.trap(self, traps.VECTOR_TRACE)   # T-bit: trace after instruction
             cost = COSTS.get(op_word >> 12, COSTS[0o00]) + bus.cycles_used
         for event in self.clock.advance(cost):         # drain due device events (§5.6)
             event()
-
-    def _missing_cap(self, op_word: int, entry: OpEntry) -> None:
-        """
-        Capability-matrix gate (§5.4): the profile lacks entry's tag. The
-        KD11-B no-op set (spec §2: MUL, DIV, ASH, ASHC, XOR, SOB, MARK, SXT,
-        MTPS/MFPS, SPL) is consumed as a no-op — operands still resolve so PC
-        lands past the whole instruction — anything else traps as reserved
-        (§5.8: FP opcodes trap on machines without the FPU).
-        """
-        from pdp11.cpu.instructions import KD11B_NOOP_HANDLERS  # local: avoids import cycle
-        if entry.name in KD11B_NOOP_HANDLERS:
-            self._skip_operands(op_word, entry.fmt)
-        else:
-            traps.reserved_instruction(self)
-
-    def _skip_operands(self, op_word: int, fmt: str) -> None:
-        """Consume (but do not execute) the operand(s) of a no-op'ed
-        instruction: address-mode side effects still happen (e.g. an
-        immediate literal is read and PC passes it), matching a skipped
-        fetch. Group-0 formats (EIS/XOR/MARK/SXT/SOB/single-operand) embed
-        their specifier in the opcode word; JSR-style formats fetch one."""
-        st = self.state
-        bus = self.bus
-        assert bus is not None
-        if fmt == "src_dst":                        # XOR 0o074rdd: src in bits 11-6
-            resolve_operand(st, bus, (op_word >> 6) & 0o77, True, False)
-            resolve_operand(st, bus, op_word & 0o77, False, False)
-        elif fmt == "src":                          # MUL/DIV/ASH/ASHC 0o070rss: src = bits 5-0
-            resolve_operand(st, bus, op_word & 0o77, True, False)
-        elif fmt in ("dst", "rts"):                 # SOB/MARK/SXT/single-operand
-            resolve_operand(st, bus, op_word & 0o77, False, False)
-        elif fmt == "jsr":                          # JSR 0o004rdd: dest word follows
-            resolve_operand(st, bus, self.fetch_word(), False, False)
-        # fmt "none" / "branch": no operand words to consume
 
     def power_fail_trap(self) -> None:
         """The --powerfail/--powerrestore injection event (§5.5): a bound

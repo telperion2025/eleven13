@@ -8,7 +8,7 @@ Both operands are always resolved (address-mode side effects included) —
 the hardware fetches source and destination for every double-operand
 instruction, source first. Condition-code rules per the Processor Handbook:
     MOV/BIT/BIC/BIS: N,Z from result, V=0, C unchanged (BIT: C unchanged too)
-    CMP: like SUB but nothing written
+    CMP: src-dst (the opposite order to SUB), nothing written
     ADD: N,Z,V,C from the 16-bit sum (V: operands same sign, result differs)
     SUB: N,Z,V,C from dst-src (C = borrow, i.e. dst < src unsigned)
 """
@@ -36,6 +36,23 @@ def _nz(psw: PSW, result: int, bits: int) -> None:
     psw.set(PSW.Z, (result & ((1 << bits) - 1)) == 0)
 
 
+def _source_then_dest(cpu: CPU, src_spec: int, dst_spec: int,
+                      is_byte: bool) -> tuple[int, int]:
+    """Read the source operand, then evaluate the destination address;
+    returns (source value, destination EA). The order shows in forms like
+    ADD R1,(R1)+: most models use R1 as it was, but the 11/20 and J-11 read a
+    source register only after the destination's autoincrement/decrement."""
+    st = cpu.state
+    bus = cpu.bus
+    assert bus is not None
+    if cpu.profile.late_register_source and not src_spec & 0o70:
+        dst_ea = resolve_operand(st, bus, dst_spec, False, is_byte)
+        return read_op(cpu, src_spec, -1, is_byte), dst_ea
+    src_ea = resolve_operand(st, bus, src_spec, True, is_byte)
+    src = read_op(cpu, src_spec, src_ea, is_byte)
+    return src, resolve_operand(st, bus, dst_spec, False, is_byte)
+
+
 @opcode(0o010000, mask=0o070000, fmt="src_dst")  # bit 15 free: MOV / MOVB pair
 def instr_MOV(cpu: CPU) -> None:
     """MOV src,dst: dst <- src. N,Z from result; V=0; C unchanged."""
@@ -44,31 +61,27 @@ def instr_MOV(cpu: CPU) -> None:
     src_spec = (op_word >> 6) & 0o77      # operand specifiers are EMBEDDED in the opcode word
     dst_spec = op_word & 0o77
     st = cpu.state
-    bus = cpu.bus
-    assert bus is not None
-    src_ea = resolve_operand(st, bus, src_spec, True, is_byte)
-    dst_ea = resolve_operand(st, bus, dst_spec, False, is_byte)
-    value = read_op(cpu, src_spec, src_ea, is_byte)
-    write_op(cpu, dst_spec, dst_ea, value, is_byte)
+    value, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, is_byte)
+    if is_byte and dst_ea < 0:            # MOVB to a register sign-extends
+        st.R[dst_spec & 0o7] = value | (0o177400 if value & 0o200 else 0)
+    else:
+        write_op(cpu, dst_spec, dst_ea, value, is_byte)
     _nz(st.psw, value, 8 if is_byte else 16)
     st.psw.set(PSW.V, False)
 
 
 @opcode(0o020000, mask=0o070000, fmt="src_dst")  # word/byte pair: CMP/CMPB
 def instr_CMP(cpu: CPU) -> None:
-    """CMP src,dst: set flags as for dst-src, write nothing."""
+    """CMP src,dst: set flags as for src-dst, write nothing. The operand
+    order is the reverse of SUB's."""
     op_word = cpu.last_op_word
     is_byte = bool(op_word & 0o100000)
     src_spec = (op_word >> 6) & 0o77      # operand specifiers are EMBEDDED in the opcode word
     dst_spec = op_word & 0o77
     st = cpu.state
-    bus = cpu.bus
-    assert bus is not None
-    src_ea = resolve_operand(st, bus, src_spec, True, is_byte)
-    dst_ea = resolve_operand(st, bus, dst_spec, False, is_byte)
-    src = read_op(cpu, src_spec, src_ea, is_byte)
+    src, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, is_byte)
     dst = read_op(cpu, dst_spec, dst_ea, is_byte)
-    _sub_flags(st.psw, dst, src, is_byte)
+    _sub_flags(st.psw, src, dst, is_byte)
 
 
 @opcode(0o030000, mask=0o070000, fmt="src_dst")  # word/byte pair: BIT/BITB
@@ -97,11 +110,7 @@ def instr_ADD(cpu: CPU) -> None:
     src_spec = (op_word >> 6) & 0o77      # operand specifiers are EMBEDDED in the opcode word
     dst_spec = op_word & 0o77
     st = cpu.state
-    bus = cpu.bus
-    assert bus is not None
-    src_ea = resolve_operand(st, bus, src_spec, True, False)
-    dst_ea = resolve_operand(st, bus, dst_spec, False, False)
-    src = read_op(cpu, src_spec, src_ea, False)
+    src, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, False)
     dst = read_op(cpu, dst_spec, dst_ea, False)
     true_sum = dst + src
     result = true_sum & WORD_MASK                # modulo 0o200000 (16-bit)
@@ -120,11 +129,7 @@ def instr_SUB(cpu: CPU) -> None:
     src_spec = (op_word >> 6) & 0o77      # operand specifiers are EMBEDDED in the opcode word
     dst_spec = op_word & 0o77
     st = cpu.state
-    bus = cpu.bus
-    assert bus is not None
-    src_ea = resolve_operand(st, bus, src_spec, True, False)
-    dst_ea = resolve_operand(st, bus, dst_spec, False, False)
-    src = read_op(cpu, src_spec, src_ea, False)
+    src, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, False)
     dst = read_op(cpu, dst_spec, dst_ea, False)
     result = (dst - src) & WORD_MASK
     write_op(cpu, dst_spec, dst_ea, result, False)
@@ -132,7 +137,8 @@ def instr_SUB(cpu: CPU) -> None:
 
 
 def _sub_flags(psw: PSW, dst: int, src: int, is_byte: bool) -> None:
-    """CMP/SUB flag logic: compute dst-src, discard the result, set N Z V C."""
+    """CMP/SUB flag logic: compute dst-src, discard the result, set N Z V C.
+    `dst` is the minuend, so CMP passes its operands swapped."""
     bits = 8 if is_byte else 16
     mask = (1 << bits) - 1
     sign = 1 << (bits - 1)
@@ -153,11 +159,7 @@ def _bitwise(cpu: CPU, func: Callable[[int, int], int], clear_v: bool, keep_c: b
     src_spec = (op_word >> 6) & 0o77      # operand specifiers are EMBEDDED in the opcode word
     dst_spec = op_word & 0o77
     st = cpu.state
-    bus = cpu.bus
-    assert bus is not None
-    src_ea = resolve_operand(st, bus, src_spec, True, is_byte)
-    dst_ea = resolve_operand(st, bus, dst_spec, False, is_byte)
-    src = read_op(cpu, src_spec, src_ea, is_byte)
+    src, dst_ea = _source_then_dest(cpu, src_spec, dst_spec, is_byte)
     dst = read_op(cpu, dst_spec, dst_ea, is_byte)
     result = func(src, dst) & (BYTE_MASK if is_byte else WORD_MASK)
     if write:

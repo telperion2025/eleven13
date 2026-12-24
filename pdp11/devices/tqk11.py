@@ -609,6 +609,9 @@ class TQK11(BusDevice):
             return (self._vector, BR_LEVEL)
         return None
 
+    def interrupt_acknowledged(self, vector: int) -> None:
+        self._int_pending = False             # one interrupt per event
+
     # -- snapshot contract (§15) ------------------------------------------------------
     def serialize(self) -> dict[str, Any]:
         return {"base": self.base, "csta": self._csta, "sa": self._sa,

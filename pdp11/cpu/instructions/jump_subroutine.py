@@ -43,8 +43,8 @@ def instr_JSR(cpu: CPU) -> None:
     if (dst_spec & 0o70) == 0:
         traps.reserved_instruction(cpu)
         return
-    old = st.R[link_reg]
     ea = resolve_operand(st, bus, dst_spec, False, False)   # may fetch an index word (advances PC)
+    old = st.R[link_reg]                              # read AFTER: for JSR PC it is the return PC
     st.R[link_reg] = st.R[Reg.PC]                     # link = PC AFTER the operand words
     traps.push_word(cpu, old)                         # push old link register
     st.R[Reg.PC] = ea & WORD_MASK

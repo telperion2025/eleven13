@@ -12,8 +12,8 @@ Condition-code rules per the Processor Handbook:
     NEG: -v, N Z, V=(v==0o100000), C=(v!=0)
     ADC/SBC: add/sub the old C; V/C per handbook carry rules
     TST: N Z, V=0, C=0
-    ROR/ROL: rotate through C; N Z from result, V=0, C=shifted-out bit
-    ASR: arithmetic shift right, bit 15 preserved, C=bit 0, V=0
+    ROR/ROL: rotate through C; N Z from result, C=shifted-out bit, V=N XOR C
+    ASR: arithmetic shift right, bit 15 preserved, C=bit 0, V=N XOR C
     ASL: bit 15 -> C, 0 into bit 0, V = N XOR C (sign changed)
     SWAB: swap bytes; N,Z from result bits <7:0>; V=0, C=0
 Byte variants operate on bits <7:0> (N = bit 7).
@@ -81,7 +81,7 @@ def _single(cpu: CPU, sub_op: int, is_byte: bool) -> None:
         carry = 1 if psw.get(PSW.C) else 0
         result = (old + carry) & mask
         _nz(psw, result, is_byte)
-        top = 0o177 if is_byte else 0o177777
+        top = 0o377 if is_byte else 0o177777
         psw.set(PSW.V, old == (0o177 if is_byte else 0o077777) and carry == 1)
         psw.set(PSW.C, old == top and carry == 1)  # 0o177777 + 1 wraps to 0
     elif sub_op == 0o56:                          # SBC: subtract old carry
@@ -94,26 +94,27 @@ def _single(cpu: CPU, sub_op: int, is_byte: bool) -> None:
         _nz(psw, old, is_byte)
         psw.set(PSW.V, False)
         psw.set(PSW.C, False)
+        return                                    # TST never writes its operand
     elif sub_op == 0o60:                          # ROR: rotate right through C
         c_in = 1 if psw.get(PSW.C) else 0
         c_out = old & 1
         result = ((old >> 1) | (c_in << (15 if not is_byte else 7))) & mask
         _nz(psw, result, is_byte)
-        psw.set(PSW.V, False)
         psw.set(PSW.C, bool(c_out))
+        psw.set(PSW.V, psw.get(PSW.N) != bool(c_out))  # V = N XOR C
     elif sub_op == 0o61:                          # ROL: rotate left through C
         c_in = 1 if psw.get(PSW.C) else 0
         c_out = (old >> (7 if is_byte else 15)) & 1
         result = ((old << 1) | c_in) & mask
         _nz(psw, result, is_byte)
-        psw.set(PSW.V, False)
         psw.set(PSW.C, bool(c_out))
+        psw.set(PSW.V, psw.get(PSW.N) != bool(c_out))  # V = N XOR C
     elif sub_op == 0o62:                          # ASR: arithmetic shift right
         c_out = old & 1
         result = ((old >> 1) | (old & sign)) & mask   # sign bit preserved
         _nz(psw, result, is_byte)
-        psw.set(PSW.V, False)
         psw.set(PSW.C, bool(c_out))
+        psw.set(PSW.V, psw.get(PSW.N) != bool(c_out))  # V = N XOR C
     elif sub_op == 0o63:                          # ASL: bit 15 -> C, 0 into bit 0
         c_out = (old >> (7 if is_byte else 15)) & 1
         result = (old << 1) & mask

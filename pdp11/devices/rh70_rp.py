@@ -387,6 +387,7 @@ class RH70(BusDevice):
         if not (self.cs1 & CS1_DONE) and (self.cs1 & CS1_IE):
             self.iff = True
         self.cs1 |= CS1_DONE
+        self.rearm_interrupt(VECTOR_RP)
         self._update_cs1()
 
     def _error(self, bit: int) -> None:
@@ -462,6 +463,10 @@ class RH70(BusDevice):
         if (self.cs1 & CS1_SC) and (self.cs1 & CS1_DONE) and (self.cs1 & CS1_IE):
             return (VECTOR_RP, BR_LEVEL)
         return None
+
+    def interrupt_acknowledged(self, vector: int) -> None:
+        self.iff = False                      # INTA clears the interrupt flop
+        super().interrupt_acknowledged(vector)
 
     # -- snapshot contract (§15) --------------------------------------------------------
     def serialize(self) -> dict[str, Any]:

@@ -48,7 +48,8 @@ def builtin_bootstrap(message: str | None = None) -> ROM:
     when no --bootrom image is given. Hand-assembled print loop: for each
     message byte, MOV #ch,R0 ; MOV R0,@#XMTBUF ; poll XMTSTAT DONE ; then HALT."""
     if message is None:
-        message = "eleven13 built-in bootstrap (non-authentic)\r\n"  # fits 512-word PROM
+        # 9 words a character: must stay inside the 256-word window at 173000
+        message = "eleven13 (non-authentic)\r\n"
     words: list[int] = []
     for ch in message:
         words += [0o012700, ord(ch) & 0o377]        # MOV #ch, R0

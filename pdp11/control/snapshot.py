@@ -102,7 +102,8 @@ def snapshot_state(board: SystemBoard) -> dict[str, Any]:
     windows = board.io_page.windows()
     devices = []
     for addr, dev in windows:
-        devices.append({"address": addr, "name": dev.name, "state": dev.serialize()})
+        devices.append({"address": addr, "name": dev.name, "state": dev.serialize(),
+                        "int_acked": sorted(dev.int_acked)})
     events = []
     for due, seq, fn in clock.pending_events():
         ref = _event_ref(fn, board)
@@ -166,6 +167,7 @@ def restore_state(board: SystemBoard, state: dict[str, Any]) -> None:
             raise ValueError(f"snapshot device {entry['name']!r} at "
                              f"{entry['address']:06o} is not attached on this machine (§15)")
         windows[key].deserialize(entry["state"])
+        windows[key].int_acked = frozenset(entry.get("int_acked", ()))
     st = board.cpu.state
     st.R = array("H", cpu["R"])
     st.psw.value = cpu["psw"]

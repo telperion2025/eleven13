@@ -2,7 +2,7 @@
 Trap dispatch: vector lookup, PSW/PC save and restore (spec §5.5).
 
 A trap is the PDP-11's subroutine-call-to-the-operating-system mechanism:
-the CPU pushes the current PC and PSW on the stack (R6), then loads the
+the CPU pushes the current PSW and then PC on the stack (R6), then loads the
 new PC from the vector word and the new PSW from the vector word + 2.
 On machines without modes (11/03, 11/20) there is a single stack and no
 mode switch; the 11/70/94 three-mode behavior (per-mode SP, MMR0 abort
@@ -67,7 +67,7 @@ def pop_word(cpu: CPU) -> int:
 def enter_vector(cpu: CPU, vector: int, pc: int, psw: int) -> None:
     """
     Common trap/interrupt entry (§5.5): vector through `vector`, pushing the
-    old PC then PSW (RTI pops symmetrically).
+    old PSW then PC (RTI pops PC, then PSW).
 
     On MMU machines (11/70/94) the vector is fetched from KERNEL D space
     (§5.7), the previous-mode field records the old current mode, and the
@@ -84,38 +84,36 @@ def enter_vector(cpu: CPU, vector: int, pc: int, psw: int) -> None:
         # previous mode <- old current mode; current mode from the vector PSW
         st.psw.value = (new_psw & ~PSW.Prev_MODE) | ((old_cm << 12) & PSW.Prev_MODE)
         st.switch_mode((st.psw.value & PSW.Curr_MODE) >> 14, old_cm)
-        push_word(cpu, pc)                    # old PC saved first (deepest)
-        push_word(cpu, psw)                   # then old PSW on top
+        push_word(cpu, psw)                   # old PSW first (deepest)
+        push_word(cpu, pc)                    # then old PC on top
         st.R[Reg.PC] = new_pc
     else:
-        push_word(cpu, pc)
-        push_word(cpu, psw)
+        push_word(cpu, psw)                   # old PSW first (deepest)
+        push_word(cpu, pc)                    # then old PC on top
         st.R[Reg.PC] = bus.read_word(vector) & 0o177777
         st.psw.value = bus.read_word((vector + 2) & 0o177777)
         st.psw.set(PSW.Curr_MODE | PSW.Prev_MODE, False)
 
 
-def trap(cpu: CPU, vector: int, saved_pc: int | None = None) -> None:
+def trap(cpu: CPU, vector: int) -> None:
     """
     Dispatch a trap through `vector` (octal).
 
-    saved_pc defaults to the current PC; bus errors pass the address of the
-    instruction that was executing when the bus faulted, because the PC has
-    already advanced past the instruction word (spec §17.7 saves instr_addr
-    for exactly this reason).
+    The PC pushed is always the CURRENT PC, i.e. already advanced past every
+    word fetched so far. That includes bus errors and MMU aborts: the hardware
+    does not rewind, so an RTI from a vector-4 handler continues after the
+    faulting instruction (operating systems size memory this way).
 
-    The stack order is fixed by hardware: PC first, then PSW, so that RTI
-    (which pops PSW then PC) returns symmetrically.
+    The stack order is fixed by hardware: PSW first, then PC, so a handler
+    finds the old PC at (SP) and the old PSW at 2(SP).
     """
     st = cpu.state
-    pc = st.R[Reg.PC] if saved_pc is None else saved_pc
-    enter_vector(cpu, vector, pc, st.psw.value)
+    enter_vector(cpu, vector, st.R[Reg.PC], st.psw.value)
 
 
-def bus_error(cpu: CPU, saved_pc: int) -> None:
-    """Unibus/Q-Bus timeout: nonexistent or unmapped access (§5.5).
-    Routed here with the faulting instruction's address."""
-    trap(cpu, VECTOR_BUS_ERROR, saved_pc)
+def bus_error(cpu: CPU) -> None:
+    """Unibus/Q-Bus timeout: nonexistent or unmapped access (§5.5)."""
+    trap(cpu, VECTOR_BUS_ERROR)
 
 
 def reserved_instruction(cpu: CPU) -> None:

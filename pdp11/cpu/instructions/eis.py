@@ -1,6 +1,6 @@
 """
 EIS — Extended Instruction Set (spec §3 layout): MUL 0o070rss, DIV 0o071rss,
-ASH 0o072rss, ASHC 0o073rss, XOR 0o074rdd, SOB 0o077rdd, plus FIS 0o075xxx
+ASH 0o072rss, ASHC 0o073rss, XOR 0o074rdd, SOB 0o077rnn, plus FIS 0o075xxx
 on the LSI-11 (KEF11). SXT 0o0067dd rides this group's capability tag.
 
 Format of the 0o07x group: bits 8-6 = destination REGISTER, bits 5-0 =
@@ -22,11 +22,11 @@ pdp11_cpu.c (§22.4; corner behavior is flagged in docs/acceptance-checklist.md)
          result sign (SIMH: "bits shifted out do not equal the sign of the
          result"). Right: arithmetic, C = last bit out, V = 0.
     XOR: dst <- dst XOR R; N Z, V = 0, C unchanged.
-    SOB: R <- R - 1; branch to dst (specifier bits 5-0) if R != 0; N Z from R.
+    SOB: R <- R - 1; if R != 0, PC <- PC - 2*(bits 5-0). Flags unchanged.
 
 M1 implemented only SXT; M4 (11/03 KEF11) implements MUL/DIV/ASH/ASHC/XOR/
-SOB — on the 11/20 (no EIS cap) they are consumed as no-ops by the
-capability gate (§5.4, KD11B_NOOP_HANDLERS). FIS (0o075xxx, KEF11 floating
+SOB — on the 11/20 (no EIS cap) they trap as reserved instructions
+(§5.4). FIS (0o075xxx, KEF11 floating
 set) is implemented below per SIMH pdp11_fp.c fis11(). The capability gate
 always runs before these handlers (§5.4).
 
@@ -111,7 +111,7 @@ def _ash(value: int, bits: int, count: int) -> tuple[int, bool, bool]:
             carry = bool(orig & 1) if count == bits else False
         sign_r = 1 if result & sign else 0
         # V = 1 if any shifted-out bit differs from the result's sign
-        overflow = any(((lost >> i) & 1) != sign_r for i in range(bits))
+        overflow = any(((lost >> i) & 1) != sign_r for i in range(min(count, bits)))
         return result, carry, overflow
     n = -count                                           # right shift (arithmetic)
     if n < bits:
@@ -141,7 +141,7 @@ def instr_MUL(cpu: CPU) -> None:
     psw.set(PSW.N, bool(product & 0x80000000))           # bit 31 of the product
     psw.set(PSW.Z, product == 0)
     psw.set(PSW.V, False)
-    psw.set(PSW.C, not (-0o200000 <= product <= 0o177777))  # fits in 16 signed bits?
+    psw.set(PSW.C, not (-0o100000 <= product <= 0o077777))  # fits in 16 signed bits?
 
 
 @opcode(0o071000, mask=0o177000, caps="EIS", fmt="src")   # DIV
@@ -153,29 +153,27 @@ def instr_DIV(cpu: CPU) -> None:
     psw = st.psw
     r = _dst_reg(cpu)
     divisor = _src_signed(cpu)
-    if r & 1:
-        dividend = st.R[r] - 0o200000 if st.R[r] & SIGN_BIT else st.R[r]
-    else:
-        dividend = (st.R[r] << 16) | st.R[r + 1]
-        if dividend & 0x80000000:
-            dividend -= 0x100000000                     # sign-extend the 32-bit pair
+    dividend = (st.R[r] << 16) | st.R[r | 1]
+    if dividend & 0x80000000:
+        dividend -= 0x100000000                         # sign-extend the 32-bit pair
     if divisor == 0:
         psw.set(PSW.N, False)
-        psw.set(PSW.Z, False)
+        psw.set(PSW.Z, True)
         psw.set(PSW.V, True)                             # divide by zero
         psw.set(PSW.C, True)
         return
-    quotient = dividend // divisor                       # truncation == PDP-11 semantics
+    quotient = abs(dividend) // abs(divisor)            # truncate toward zero
+    if (dividend < 0) != (divisor < 0):
+        quotient = -quotient
     remainder = dividend - quotient * divisor
-    if not (-0o200000 <= quotient <= 0o177777) or (dividend == -0x80000000 and divisor == -1):
-        psw.set(PSW.N, False)                            # overflow: pair unchanged
+    if not -0o100000 <= quotient <= 0o077777:
+        psw.set(PSW.N, quotient < 0)                     # overflow: pair unchanged
         psw.set(PSW.Z, False)
         psw.set(PSW.V, True)
         psw.set(PSW.C, False)
         return
     st.R[r] = quotient & WORD_MASK
-    if not r & 1:
-        st.R[r + 1] = remainder & WORD_MASK
+    st.R[r | 1] = remainder & WORD_MASK
     psw.set(PSW.N, bool(quotient & 0x8000))
     psw.set(PSW.Z, quotient == 0)
     psw.set(PSW.V, False)
@@ -202,25 +200,18 @@ def instr_ASH(cpu: CPU) -> None:
 @opcode(0o073000, mask=0o177000, caps="EIS", fmt="src")   # ASHC
 def instr_ASHC(cpu: CPU) -> None:
     """ASHC src,R: the 32-bit pair (R:R+1, R = high word) shifted by the
-    signed 6-bit count in src. Odd R shifts R alone. Not on the 11/20."""
+    signed 6-bit count in src. With odd R both halves are R itself, so a
+    right shift rotates it. Not on the 11/20."""
     st = cpu.state
     psw = st.psw
     r = _dst_reg(cpu)
     count = _src_signed(cpu) & 0o77
     if count & 0o40:
         count -= 0o100
-    if r & 1:
-        result, carry, overflow = _ash(st.R[r], 16, count)
-        st.R[r] = result
-        psw.set(PSW.N, bool(result & SIGN_BIT))
-        psw.set(PSW.Z, result == 0)
-        psw.set(PSW.V, overflow)
-        psw.set(PSW.C, carry)
-        return
-    pair = (st.R[r] << 16) | st.R[r + 1]
+    pair = (st.R[r] << 16) | st.R[r | 1]
     result, carry, overflow = _ash(pair, 32, count)
     st.R[r] = (result >> 16) & WORD_MASK                 # high word back into R
-    st.R[r + 1] = result & WORD_MASK
+    st.R[r | 1] = result & WORD_MASK                     # odd R: the low word wins
     psw.set(PSW.N, bool(result & 0x80000000))
     psw.set(PSW.Z, result == 0)
     psw.set(PSW.V, overflow)
@@ -230,16 +221,17 @@ def instr_ASHC(cpu: CPU) -> None:
 @opcode(0o074000, mask=0o177000, caps="EIS", fmt="src_dst")  # XOR 0o074rdd
 def instr_XOR(cpu: CPU) -> None:
     """XOR 0o074rdd: dst <- dst XOR R (register bits 8-6).
-    N Z from result, V = 0, C unchanged. No-op on the KD11-B (spec §2)."""
+    N Z from result, V = 0, C unchanged. Not on the 11/20."""
     st = cpu.state
     bus = cpu.bus
     assert bus is not None
     psw = st.psw
     r = _dst_reg(cpu)
     dst_spec = cpu.last_op_word & 0o77
+    src = st.R[r]                                        # before the destination's side effects
     ea = resolve_operand(st, bus, dst_spec, False, False)
     old = read_op(cpu, dst_spec, ea, False)
-    result = (old ^ st.R[r]) & WORD_MASK
+    result = (old ^ src) & WORD_MASK
     write_op(cpu, dst_spec, ea, result, False)
     psw.set(PSW.N, bool(result & SIGN_BIT))
     psw.set(PSW.Z, result == 0)
@@ -254,7 +246,7 @@ def _fis_exception(cpu: CPU, code: int) -> None:
     fp.fec = code
     fp.fea = cpu.last_instr_addr & WORD_MASK
     fp.fps |= FPS_ER
-    traps.trap(cpu, VECTOR_FPE, saved_pc=cpu.last_instr_addr)
+    traps.trap(cpu, VECTOR_FPE)
 
 
 @opcode(0o075000, mask=0o177000, caps="EIS", fmt="src")   # FIS 0o075xxx (LSI-11 KEF11)
@@ -302,7 +294,7 @@ def instr_FIS(cpu: CPU) -> None:
         psw.set(PSW.V, True)
         psw.set(PSW.N, True)
         psw.set(PSW.C, True)
-        traps.trap(cpu, VECTOR_FPE, saved_pc=cpu.last_instr_addr)  # FEC stays 0
+        traps.trap(cpu, VECTOR_FPE)  # FEC stays 0
         return
     if op == 0o0:
         result = a + b
@@ -329,28 +321,22 @@ def instr_FIS(cpu: CPU) -> None:
         _fis_exception(cpu, status)
 
 
-@opcode(0o077000, mask=0o177000, caps="EIS", fmt="dst")   # SOB 0o077rdd
+@opcode(0o077000, mask=0o177000, caps="EIS", fmt="sob")   # SOB 0o077rnn
 def instr_SOB(cpu: CPU) -> None:
-    """SOB R,addr: R <- R-1; if R != 0, PC <- addr (specifier bits 5-0).
-    N Z from the decremented R. No-op on the 11/20."""
+    """SOB R,addr: R <- R-1; if R != 0, PC <- PC - 2*nn, where nn is the
+    unsigned 6-bit word offset in bits 5-0 (backward only). Condition codes
+    are unaffected. Not on the 11/20."""
     st = cpu.state
-    bus = cpu.bus
-    assert bus is not None
-    psw = st.psw
     r = _dst_reg(cpu)
-    dst_spec = cpu.last_op_word & 0o77
     st.R[r] = (st.R[r] - 1) & WORD_MASK
-    psw.set(PSW.N, bool(st.R[r] & SIGN_BIT))
-    psw.set(PSW.Z, st.R[r] == 0)
     if st.R[r] != 0:
-        ea = resolve_operand(st, bus, dst_spec, False, False)
-        st.R[Reg.PC] = ea & WORD_MASK
+        st.R[Reg.PC] = (st.R[Reg.PC] - 2 * (cpu.last_op_word & 0o77)) & WORD_MASK
 
 
 @opcode(0o006700, mask=0o177700, caps="EIS", fmt="dst")   # SXT 0o0067dd
 def instr_SXT(cpu: CPU) -> None:
-    """SXT dst: dst <- 0o177777 if N else 0 (sign extend). Flags unchanged.
-    Present on the LSI-11; consumed as a no-op on the KD11-B (spec §2)."""
+    """SXT dst: dst <- 0o177777 if N else 0 (sign extend). Z = not N, V = 0,
+    N and C unchanged. Not on the 11/20."""
     dst_spec = cpu.last_op_word & 0o77
     st = cpu.state
     bus = cpu.bus
@@ -358,3 +344,5 @@ def instr_SXT(cpu: CPU) -> None:
     ea = resolve_operand(st, bus, dst_spec, False, False)
     result = WORD_MASK if st.psw.get(PSW.N) else 0   # sign of N into the whole word
     write_op(cpu, dst_spec, ea, result, False)
+    st.psw.set(PSW.Z, result == 0)
+    st.psw.set(PSW.V, False)

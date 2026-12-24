@@ -20,20 +20,16 @@ References: Q-Bus specification (DEC); LSI-11 and DCJ-11 (J-11) docs (§21).
 
 from __future__ import annotations
 
-from pdp11.bus.abstract_bus import BusDevice
-
-# Q-Bus BIRQ levels map to the same 4-7 priority scale the PSW IPL uses.
-BIRQ_MIN = 4
-BIRQ_MAX = 7
+from pdp11.bus.abstract_bus import BusDevice, InterruptArbiter
 
 
-class QBus:
+class QBus(InterruptArbiter):
     """Q-Bus arbitration state: the ordered device list (backplane slots)
     plus the BIAK/BDMG grant logic. Memory/register routing lives in the
     board and memory/io_page (§6.2); this class owns ONLY who gets the bus."""
 
     def __init__(self, physical_bits: int = 18) -> None:
-        self.devices: list[BusDevice] = []       # slot order = daisy-chain order
+        super().__init__()
         self.addr_mask: int = (1 << physical_bits) - 1   # 0o777777 at 18 bits
 
     def attach(self, device: BusDevice) -> None:
@@ -48,23 +44,6 @@ class QBus:
             if dev.dma_request():
                 return dev
         return None
-
-    def grant_interrupt(self) -> tuple[int, int] | None:
-        """BIAK grant: highest pending BIRQ level wins; ties go to the lowest
-        slot index. Returns (vector, level) or None."""
-        best: tuple[int, int] | None = None
-        best_ipl = -1
-        for dev in self.devices:                 # slot order = chain order
-            req = dev.interrupt_pending()
-            if req is None:
-                continue
-            vector, ipl = req
-            if not BIRQ_MIN <= ipl <= BIRQ_MAX:
-                continue                         # BIRQ levels are 4-7; ignore others
-            if ipl > best_ipl:                   # strictly greater: first max wins
-                best = (vector, ipl)
-                best_ipl = ipl
-        return best
 
     def arbitrate(self) -> tuple[str, BusDevice] | tuple[str, tuple[int, int]] | None:
         """One arbitration pass: BDMG (DMA) outranks BIAK (§6.1).

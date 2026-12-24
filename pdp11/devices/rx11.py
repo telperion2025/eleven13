@@ -57,7 +57,7 @@ RXCS_DRV = 0o000020
 RXCS_DONE = 0o000040
 RXCS_IE = 0o000100
 RXCS_TR = 0o000200
-RXCS_INIT = 0o020000
+RXCS_INIT = 0o040000
 RXCS_ERR = 0o100000
 RXCS_ROUT = RXCS_ERR | RXCS_TR | RXCS_IE | RXCS_DONE
 RXCS_RW = RXCS_IE
@@ -133,6 +133,7 @@ class RX11(BusDevice):
         """INIT: registers clear; with a diskette loaded the controller runs
         an implicit init (reads track 1 sector 1 into the buffer, sets
         RXES_ID | RXES_DRDY, DONE). Without one: error 0o10."""
+        self._clock.cancel_owned_by(self)
         self.csr = 0
         self.dbr = 0
         self.esr = 0
@@ -289,6 +290,7 @@ class RX11(BusDevice):
         RXDB <- RXES, back to IDLE."""
         self.state = IDLE
         self.csr |= RXCS_DONE
+        self.rearm_interrupt(VECTOR)
         self.esr = (self.esr | esr_flags) & ~RXES_DRDY
         if self.image is not None:
             self.esr |= RXES_DRDY

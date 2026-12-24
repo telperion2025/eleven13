@@ -43,6 +43,7 @@ from typing import Any
 from pdp11.board import SystemBoard
 from pdp11.bus.massbus import RH70_BASE
 from pdp11.config.profiles import PROFILES, BusType, MachineProfile
+from pdp11.control.boot import BOOT_DEVICES, boot_from
 from pdp11.control.debugger import Debugger, crash_dump
 from pdp11.control.front_panel import ODT, FrontPanel
 from pdp11.control.rom_loader import attach_boot_rom
@@ -60,6 +61,8 @@ from pdp11.devices.tm11 import TM11
 from pdp11.devices.tqk11 import TQK11
 from pdp11.disk_images.container import (
     RK05_SECTOR,
+    RK05_SECTORS,
+    RK05_SECTORS_OLD,
     RP06_SECTORS,
     RP07_SECTORS,
     RP_SECTOR,
@@ -67,6 +70,7 @@ from pdp11.disk_images.container import (
     PtImage,
     TapImage,
     open_disk_image,
+    open_rk05,
     open_rl,
 )
 from pdp11.errors import EmulationError
@@ -109,6 +113,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--disk", action="append", metavar="IMAGE",
                    help="attach a disk image (format detected per §16: RK05/RX01/"
                         "RP06/RP07/RL01/RL02)")
+    p.add_argument("--rk", action="append", metavar="IMAGE",
+                   help="attach an RK05 image of any length up to a full pack to the "
+                        "RK11 (short images are zero-padded)")
     p.add_argument("--rl", action="append", metavar="IMAGE",
                    help="attach an RL01/RL02 image (raw 256-byte sectors, "
                         "autosized per §16) to the RL11")
@@ -125,6 +132,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--vt11", action="store_true",
                    help="attach a VT11-class vector display at 176600 with a pixel "
                         "framebuffer for the optional pixel backend (§8)")
+    p.add_argument("--boot", choices=BOOT_DEVICES,
+                   help="boot from the attached RX01, RK05, RL01/02 or RP06/07 disk")
     p.add_argument("--bootrom", metavar="FILE",
                    help="M9312 boot PROM image — §13")
     p.add_argument("--config", metavar="FILE.json",
@@ -193,7 +202,8 @@ def assemble(args: argparse.Namespace, terminal: TerminalFrontend) -> SystemBoar
     requested = overrides.get("devices", profile.default_devices)
     disks = [open_disk_image(p) for p in (args.disk or [])]   # containers (§16)
     rk_images = [d for d in disks if d.sector_size == RK05_SECTOR
-                 and d.sector_count == 4879]
+                 and d.sector_count in (RK05_SECTORS, RK05_SECTORS_OLD)]
+    rk_images += [open_rk05(p) for p in (args.rk or [])]
     rx_images = [d for d in disks if d.sector_size == RX01_SECTOR]
     rp_images = [d for d in disks if d.sector_size == RP_SECTOR
                  and d.sector_count in (RP06_SECTORS, RP07_SECTORS)]
@@ -297,6 +307,8 @@ def assemble(args: argparse.Namespace, terminal: TerminalFrontend) -> SystemBoar
             _log.info("extra paper tape %s: v1 models one PC11 — ignored", pt.path)
     # M8: --restore loads a §15 snapshot AFTER assembly (devices attached), so
     # the saved device/queue state maps onto the freshly attached windows.
+    if args.boot and not args.restore:
+        boot_from(board, args.boot)
     if args.restore:
         restore_state(board, load_snapshot(args.restore))
         _log.info("restored snapshot %s (profile %s, cycle %d)",
