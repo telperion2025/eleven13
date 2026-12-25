@@ -8,16 +8,16 @@ The full engineering specification lives in **[DESIGN.md](DESIGN.md)** (Part A �
 
 **All eight milestones M1–M8 are implemented** (see [docs/acceptance-checklist.md](docs/acceptance-checklist.md) for the spec §11 acceptance-criteria status after M8):
 
-- **M1** — the complete package tree of DESIGN.md §3 with the §17 scaffolding, the four machine profiles (`pdp11/config/profiles.py`) as the single source of truth for per-model differences, the deterministic system clock / event scheduler (`pdp11/system_clock.py`, spec §5.6), the I/O page router (`pdp11/memory/io_page.py`), and the **11/20 (KD11-B) BASE instruction set**: full address-mode machinery (all 8 modes with the PC special cases), single/double-operand word+byte groups, all 16 branches, JMP/JSR/RTS, EMT/TRAP/BPT/IOT, HALT/WAIT/RESET/RTI/RTT, condition-code operators, SWAB, traps (bus error 000004, reserved 000010, T-bit 000014, IOT 000020, EMT 000030, TRAP 000034), interrupt priority logic, and the §5.4 capability gate (the 11/20 consumes microcoded-only opcodes as no-ops) — pinned by golden CPU tests including the hand-assembled decrement-loop transcript (spec §22.2);
+- **M1** — the complete package tree of DESIGN.md §3 with the §17 scaffolding, the four machine profiles (`pdp11/config/profiles.py`) as the single source of truth for per-model differences, the deterministic system clock / event scheduler (`pdp11/system_clock.py`, spec §5.6), the I/O page router (`pdp11/memory/io_page.py`), and the **11/20 (KD11-B) BASE instruction set**: full address-mode machinery (all 8 modes with the PC special cases), single/double-operand word+byte groups, all 16 branches, JMP/JSR/RTS, EMT/TRAP/BPT/IOT, HALT/WAIT/RESET/RTI/RTT, condition-code operators, SWAB, traps (bus error 000004, reserved 000010, T-bit 000014, IOT 000020, EMT 000030, TRAP 000034), interrupt priority logic, and the §5.4 capability gate (opcodes a machine lacks trap through 000010) — pinned by golden CPU tests including the hand-assembled decrement-loop transcript (spec §22.2);
 - **M2** — Unibus arbitration (NPR/BR daisy chain, cycle stealing), DL11 console, ODT front panel, M9312 boot-ROM loader, and the full machine run loop;
-- **M3** — KW11-L line clock, RK11/RK05 reference driver, raw disk containers (RT-11 boot path on the 11/20 verified end-to-end with a hand-built boot block);
-- **M4** — 11/03 Q-Bus profile (BIAK/BDMG), EIS on the KEF11, DZ11, RX11/RX01 (RX01 boot path on the 11/03 verified end-to-end);
+- **M3** — KW11-L line clock, RK11/RK05 reference driver, raw disk containers (RT-11 boots from RK05 on the 11/03, 11/20 and 11/70);
+- **M4** — 11/03 Q-Bus profile (BIAK/BDMG), EIS on the KEF11, DZ11, RX11/RX01 (RT-11 boots from RX01 on the 11/03);
 - **M5** — 11/70 MMU (3-mode I/D APR sets, MMR0–3), Unibus map, Massbus (RH70 + RP06/RP07), FP11;
 - **M6** — 11/94 (DCJ-11): CIS string ops, Q22-CD 22-bit map, J-11 MMU flavor, FPJ;
 - **M7** — VT100/VT52 terminal frontends and the LA36 hardcopy wired via `--console`, extended debugger, and the §11.1 diagnostic harness (4/4 profiles PASS on the built-in smoke diagnostic);
 - **M8** — session snapshots with byte-identical restore, power-fail/restore (vector 000024), SIMH `.tap`/raw container round-trips, performance instrumentation (~225k instructions/s measured on the 11/20 spin loop, `pdp11/tests/test_determinism.py`), and the CI coverage gates.
 
-No `NotImplementedError` stubs remain — every instruction in scope is implemented (the former §19.10 loud stubs, devices and CIS CVT* ops, all landed; unused opcodes trap reserved as hardware does). Real DEC distribution media (RT-11 RX01/RK05/RL01 disks, RSX-11D kits and `.TPC` tapes) are checked in under `images/` for use with `--disk`.
+No `NotImplementedError` stubs remain — every instruction in scope is implemented (the former §19.10 loud stubs, devices and CIS CVT* ops, all landed; unused opcodes trap reserved as hardware does). Real DEC distribution media (RT-11 RX01/RK05/RL01 disks, RSX-11D kits and `.TPC` tapes) are checked in under `images/` for use with `--disk`, `--rk` and `--rl`.
 
 ## Install and run
 
@@ -34,10 +34,25 @@ uv run eleven13 --gui                          # tkinter GUI: machine + all opti
 
 > The full machine run loop (SystemBoard + bus + DL11 console + ODT) is live on all four profiles. Attach a disk container with `--disk` (format auto-detected per DESIGN.md §16 — real RT-11/RSX media are under `images/`), or supply a real M9312 boot PROM with `--bootrom`. Snapshots (`--save`/`--restore`) and power-fail injection (`--powerfail`/`--powerrestore`) are available per §15/§5.5.
 
+### Boot RT-11
+
+`--boot` loads the boot block of an attached disk and starts it. RT-11 writes to its system disk, so work on a copy:
+
+```sh
+cp images/RTV4RK.00 work.rk05
+uv run eleven13 --machine 11/20 --rk work.rk05 --boot rk     # RT-11 V4 from an RK05
+cp images/RTV5RL.03 work.rl02
+uv run eleven13 --machine 11/70 --rl work.rl02 --boot rl     # RT-11 V5.3 from an RL02
+```
+
+At the `.` prompt, try `DIR`, `SHOW CONFIG` or `TYPE V4USER.TXT`.
+
+The 11/70 also runs RSX-11D V6.2 and Unix V6, V7, 2.9BSD and 2.11BSD, from images that are not in this repository. [The operator manual](docs/operator-manual.md#systems-that-have-been-run-on-the-1170) has the commands.
+
 ## Quality gates (spec §18.2)
 
 ```sh
-make test     # uv run pytest            — 362 tests green
+make test     # uv run pytest            — includes RT-11 boots; the SIMH comparison needs `apt install simh`
 make lint     # uv run ruff check        — zero findings
 make type     # uv run mypy --strict ... — clean on cpu/ bus/ memory/ config/ + core modules
 make check    # all of the above

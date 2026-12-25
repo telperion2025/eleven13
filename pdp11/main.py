@@ -38,11 +38,14 @@ import argparse
 import json
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 from pdp11.board import SystemBoard
-from pdp11.bus.massbus import RH70_BASE
+from pdp11.bus.abstract_bus import BusDevice
+from pdp11.bus.massbus import RH70_BASE, TU_BASE
 from pdp11.config.profiles import PROFILES, BusType, MachineProfile
+from pdp11.control.boot import BOOT_DEVICES, boot_from
 from pdp11.control.debugger import Debugger, crash_dump
 from pdp11.control.front_panel import ODT, FrontPanel
 from pdp11.control.rom_loader import attach_boot_rom
@@ -52,7 +55,8 @@ from pdp11.devices.dz11 import DZ11
 from pdp11.devices.kw11l import KW11L
 from pdp11.devices.kw11p import KW11P
 from pdp11.devices.pc11 import PC11
-from pdp11.devices.rh70_rp import RH70, RP06, RP07
+from pdp11.devices.rh70_rp import RH70, RPDrive
+from pdp11.devices.rh70_tu import TU45
 from pdp11.devices.rk11_rk05 import RK05, RK11
 from pdp11.devices.rl11 import RL11, RLDrive
 from pdp11.devices.rx11 import RX11
@@ -60,14 +64,16 @@ from pdp11.devices.tm11 import TM11
 from pdp11.devices.tqk11 import TQK11
 from pdp11.disk_images.container import (
     RK05_SECTOR,
-    RP06_SECTORS,
-    RP07_SECTORS,
-    RP_SECTOR,
+    RK05_SECTORS,
+    RK05_SECTORS_OLD,
+    RP_GEOMETRY,
     RX01_SECTOR,
     PtImage,
     TapImage,
     open_disk_image,
+    open_rk05,
     open_rl,
+    open_rp,
 )
 from pdp11.errors import EmulationError
 from pdp11.graphics.framebuffer import VT11, VT11_BASE
@@ -109,11 +115,20 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--disk", action="append", metavar="IMAGE",
                    help="attach a disk image (format detected per §16: RK05/RX01/"
                         "RP06/RP07/RL01/RL02)")
+    p.add_argument("--rk", action="append", metavar="IMAGE",
+                   help="attach an RK05 image of any length up to a full pack to the "
+                        "RK11 (short images are zero-padded); repeat for drives 1-7")
     p.add_argument("--rl", action="append", metavar="IMAGE",
                    help="attach an RL01/RL02 image (raw 256-byte sectors, "
-                        "autosized per §16) to the RL11")
+                        "autosized per §16) to the RL11; repeat for drives 1-3")
+    p.add_argument("--rp", action="append", metavar="IMAGE",
+                   help="attach an RP04/RP06/RP07/RM03/RM05 image to the RH70 (11/70); a "
+                        "missing file becomes a blank RP06; repeat for drives 1-7")
     p.add_argument("--tape", action="append", metavar="TAP",
                    help="attach a SIMH .tap magtape (§16) to TM11/TQK11")
+    p.add_argument("--tu", action="append", metavar="TAP",
+                   help="attach a .tap or .tpc magtape to the TU45 drives on the 11/70's "
+                        "Massbus instead of a TM11; repeat for drives 1-7")
     p.add_argument("--papertape", action="append", metavar="PT",
                    help="attach a PC11 paper tape (.pt raw byte stream, §16)")
     p.add_argument("--console", choices=["vt100", "vt52", "la36", "odt"],
@@ -125,8 +140,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--vt11", action="store_true",
                    help="attach a VT11-class vector display at 176600 with a pixel "
                         "framebuffer for the optional pixel backend (§8)")
+    p.add_argument("--boot", choices=BOOT_DEVICES,
+                   help="boot from the attached RX01, RK05, RL01/02 or RP06/07 disk, or from "
+                        "a TM11 (mt) or TU45 (mm) tape")
     p.add_argument("--bootrom", metavar="FILE",
                    help="M9312 boot PROM image — §13")
+    p.add_argument("--switches", type=lambda s: int(s, 8), default=0, metavar="OCT",
+                   help="console switch register at 177570, in octal (not on the 11/03 and "
+                        "11/94); early Unix boots single-user with 173030")
     p.add_argument("--config", metavar="FILE.json",
                    help="per-run JSON overrides layered over the profile — §4.1")
     p.add_argument("--throttle", action="store_true",
@@ -185,118 +206,74 @@ def assemble(args: argparse.Namespace, terminal: TerminalFrontend) -> SystemBoar
         ram_words = int(str(overrides["memory_words"]), 8)   # config.json override
     board = SystemBoard(profile, clock, ram_words=ram_words)
 
+    if args.switches:
+        if board.switch_register is None:
+            raise ValueError(f"the {profile.key} has no console switches (--switches)")
+        board.switch_register.switches = args.switches & 0o177777
+
     # boot ROM (M9312 image or the documented non-authentic fallback, §13)
     attach_boot_rom(board, args.bootrom)
 
-    # default devices: attach the implemented ones in profile order (slot
-    # order = daisy-chain priority, §6.1); skip not-yet-implemented ones.
+    # Devices go in profile order (slot order = daisy-chain priority, §6.1).
     requested = overrides.get("devices", profile.default_devices)
     disks = [open_disk_image(p) for p in (args.disk or [])]   # containers (§16)
     rk_images = [d for d in disks if d.sector_size == RK05_SECTOR
-                 and d.sector_count == 4879]
+                 and d.sector_count in (RK05_SECTORS, RK05_SECTORS_OLD)]
+    rk_images += [open_rk05(p) for p in (args.rk or [])]
     rx_images = [d for d in disks if d.sector_size == RX01_SECTOR]
-    rp_images = [d for d in disks if d.sector_size == RP_SECTOR
-                 and d.sector_count in (RP06_SECTORS, RP07_SECTORS)]
+    rp_images = [d for d in disks if d.sector_count in
+                 [g.sector_count for g in RP_GEOMETRY.values()]]
+    rp_images += [open_rp(p) for p in (args.rp or [])]
     rl_images = [open_rl(p) for p in (args.rl or [])]        # RL packs (§16)
     tapes = [TapImage(p) for p in (args.tape or [])]          # .tap (§16)
+    tu_tapes = [TapImage(p) for p in (args.tu or [])]
+    if tapes and tu_tapes:
+        raise ValueError("--tape and --tu exclude each other: the TM11 and the TU45 have the "
+                         "same interrupt vector")
     paper_tapes = [PtImage(p) for p in (args.papertape or [])]  # .pt (§16)
-    rk_attached = False
-    rx_attached = False
-    rh_attached = False
-    rl_attached = False
-    tm_attached = False
-    tqk11_attached = False
-    pc_attached = False
-    for name in requested:
-        if name == "dl11_console":
-            board.attach_device(CONSOLE_DL11_BASE, DL11(clock, terminal))
-        elif name == "kw11l":
-            board.attach_device(KW11L_BASE, KW11L(clock))       # §5.6 line clock (M3)
-        elif name == "dz11":
-            # BIRQ4 on Q-Bus, BR5 on Unibus (E11 default; flagged §22.4)
-            br = 4 if profile.bus is BusType.QBUS else 5
-            board.attach_device(DZ11_BASE, DZ11(clock, br_level=br))
-        elif name == "rk11_rk05":
-            image = rk_images.pop(0) if rk_images else None
-            board.attach_device(RK11_BASE, RK11(clock, board.dma_host, RK05(image)))
-            rk_attached = True
-        elif name == "rx11":
-            image = rx_images.pop(0) if rx_images else None
-            board.attach_device(RX11_BASE, RX11(clock, image))
-            rx_attached = True
-        elif name == "rh70_rp":
-            image = rp_images.pop(0) if rp_images else None
-            drive = (RP07(image) if image is not None and image.sector_count == RP07_SECTORS
-                     else RP06(image))
-            board.attach_device(RH70_BASE, RH70(clock, board.massbus_host, drive))
-            rh_attached = True
-        elif name == "tm11":
-            tape_img = tapes.pop(0) if tapes else None
-            board.attach_device(TM11_BASE, TM11(clock, board.dma_host, tape_img))
-            tm_attached = True
-        elif name == "tqk11":
-            tape_img = tapes.pop(0) if tapes else None
-            board.attach_device(TQK11_BASE, TQK11(clock, board.dma_host, tape_img))
-            tqk11_attached = True
-        elif name == "rl11":
-            rl_img = rl_images.pop(0) if rl_images else None
-            board.attach_device(RL11_BASE, RL11(clock, board.dma_host, RLDrive(rl_img)))
-            rl_attached = True
-        elif name == "pc11":
-            pt = paper_tapes.pop(0) if paper_tapes else None
-            board.attach_device(PC11_BASE, PC11(clock, pt))
-            pc_attached = True
-        elif name == "kw11p":
-            board.attach_device(KW11P_BASE, KW11P(clock))
+    if len(rx_images) > 2:
+        raise ValueError(f"at most 2 RX01 disks can be attached, not {len(rx_images)}")
+
+    # A device is built when it is on the machine's list or has an image to use.
+    # It takes all of its images: the first becomes drive 0, and so on.
+    unibus = profile.bus is BusType.UNIBUS
+    builders: dict[str, Callable[[], tuple[int, BusDevice]]] = {
+        "dl11_console": lambda: (CONSOLE_DL11_BASE, DL11(clock, terminal)),
+        "kw11l": lambda: (KW11L_BASE, KW11L(clock)),
+        "kw11p": lambda: (KW11P_BASE, KW11P(clock)),
+        # BIRQ4 on Q-Bus, BR5 on Unibus (E11 default; flagged §22.4)
+        "dz11": lambda: (DZ11_BASE, DZ11(clock, br_level=5 if unibus else 4)),
+        "rk11_rk05": lambda: (RK11_BASE, RK11(clock, board.dma_host, *map(RK05, rk_images))),
+        "rx11": lambda: (RX11_BASE, RX11(clock, *rx_images)),
+        "rl11": lambda: (RL11_BASE, RL11(clock, board.dma_host, *map(RLDrive, rl_images))),
+        "rh70_rp": lambda: (RH70_BASE, RH70(clock, board.massbus_host, *map(RPDrive, rp_images))),
+        "rh70_tu": lambda: (TU_BASE, TU45(clock, board.massbus_host, *tu_tapes)),
+        "tm11": lambda: (TM11_BASE, TM11(clock, board.dma_host, tapes[0] if tapes else None)),
+        "tqk11": lambda: (TQK11_BASE, TQK11(clock, board.dma_host, tapes[0] if tapes else None)),
+        "pc11": lambda: (PC11_BASE, PC11(clock, paper_tapes[0] if paper_tapes else None)),
+    }
+    names = [str(name) for name in requested]
+    for name, images in (("rk11_rk05", rk_images), ("rx11", rx_images), ("rh70_rp", rp_images),
+                         ("rh70_tu", tu_tapes), ("rl11", rl_images), ("pc11", paper_tapes)):
+        if images and name not in names:
+            names.append(name)
+    if tu_tapes and "tm11" in names:
+        names.remove("tm11")
+    if tapes and not {"tm11", "tqk11"} & set(names):
+        names.append("tm11" if unibus else "tqk11")
+    for name in names:
+        if name in builders:
+            board.attach_device(*builders[name]())
         else:
             _log.info("device %r not implemented until its milestone — skipping", name)
+    for path in (*(t.path for t in tapes[1:]), *(p.path for p in paper_tapes[1:])):
+        _log.warning("%s ignored: there is only one drive for it", path)
     if args.vt11:
         board.attach_device(VT11_BASE, VT11(clock, board.dma_host))
-    # leftover --disk images attach by container format (§16): RK05 -> RK11,
-    # RX01 -> RX11, RP06/RP07 -> RH70 — even on profiles whose defaults don't
-    # list them (§11.2/§11.3)
-    for image in rk_images:
-        if not rk_attached:
-            board.attach_device(RK11_BASE, RK11(clock, board.dma_host, RK05(image)))
-            rk_attached = True
-        else:
-            _log.info("extra RK05 image %s: v1 models drive unit 0 only — ignored", image.path)
-    for image in rx_images:
-        if not rx_attached:
-            board.attach_device(RX11_BASE, RX11(clock, image))
-            rx_attached = True
-        else:
-            _log.info("extra RX01 image %s: v1 models drive 0 only — ignored", image.path)
-    for image in rp_images:
-        if not rh_attached:
-            drive = RP07(image) if image.sector_count == RP07_SECTORS else RP06(image)
-            board.attach_device(RH70_BASE, RH70(clock, board.massbus_host, drive))
-            rh_attached = True
-        else:
-            _log.info("extra RP image %s: v1 models one Massbus drive — ignored", image.path)
-    for image in rl_images:
-        if not rl_attached:
-            board.attach_device(RL11_BASE, RL11(clock, board.dma_host, RLDrive(image)))
-            rl_attached = True
-        else:
-            _log.info("extra RL image %s: v1 models drive unit 0 only — ignored", image.path)
-    for tape_img in tapes:
-        if not tm_attached and profile.bus is BusType.UNIBUS:
-            board.attach_device(TM11_BASE, TM11(clock, board.dma_host, tape_img))
-            tm_attached = True
-        elif not tqk11_attached:
-            board.attach_device(TQK11_BASE, TQK11(clock, board.dma_host, tape_img))
-            tqk11_attached = True
-        else:
-            _log.info("extra tape %s: v1 models one tape drive — ignored", tape_img.path)
-    for pt in paper_tapes:
-        if not pc_attached:
-            board.attach_device(PC11_BASE, PC11(clock, pt))
-            pc_attached = True
-        else:
-            _log.info("extra paper tape %s: v1 models one PC11 — ignored", pt.path)
     # M8: --restore loads a §15 snapshot AFTER assembly (devices attached), so
     # the saved device/queue state maps onto the freshly attached windows.
+    if args.boot and not args.restore:
+        boot_from(board, args.boot)
     if args.restore:
         restore_state(board, load_snapshot(args.restore))
         _log.info("restored snapshot %s (profile %s, cycle %d)",

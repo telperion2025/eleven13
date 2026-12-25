@@ -131,15 +131,14 @@ def test_qbus_dma_steals_cycles_on_1103():
     assert board.clock.cycle - cycle_before == 0o3 + 1 + 1   # base + fetch + stolen word
 
 
-def test_lsi11_tolerant_odd_word_splits_into_bytes():
-    """§5.5 LSI11_TOLERANT: the 11/03 tolerates odd-address word access by
-    splitting it into two byte transfers — no bus-error trap."""
+def test_lsi11_ignores_bit_0_of_word_addresses():
+    """§5.5 LSI11_TOLERANT: no odd-address trap; the word at the even address
+    below is used."""
     board = SystemBoard(PROFILES["11/03"], SystemClock())
     board.ram.write_word(0o100, 0o125715)
-    assert board.read_word(0o101) == 0o253            # high byte of word at 0o100, low byte 0
+    assert board.read_word(0o101) == 0o125715
     board.write_word(0o103, 0o041102)
-    assert board.read_byte(0o103) == 0o102            # low byte of the value
-    assert board.read_byte(0o104) == 0o102            # high byte
+    assert board.ram.read_word(0o102) == 0o041102
     # the 11/20 with UNIBUS_TIMEOUT still traps on odd word access
     board20 = SystemBoard(PROFILES["11/20"], SystemClock())
     with pytest.raises(BusInit):

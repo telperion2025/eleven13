@@ -11,49 +11,31 @@ R[reg] on the 11/03). FDIV by zero sets
 N=V=C=1 and traps 000244 with FEC unchanged; overflow/underflow set V
 (N too on underflow), FEC/FEA, and trap 000244 (fis11 forces FPS = IU|IV).
 On success N/Z from the result word, V=C=0. -0 operands are cleaned to +0.
-PDP-11 F format has the IEEE-754 binary32 bit layout with exponent bias
-128 (not 127) and little-endian word order in memory, so struct plus a
-bias shift is used to build/check operands.
+In memory the word with the sign and exponent comes first (lower address).
 """
 
 from __future__ import annotations
 
-import struct
-
 from pdp11.cpu.fp11 import FEC_OVFLO, FEC_UNFLO, FPS_IU, FPS_IV
 from pdp11.cpu.registers import PSW, Reg
-from pdp11.tests.cpu_golden import make_machine
+from pdp11.tests.cpu_golden import fp_number, fp_value, make_machine
 
 FADD, FSUB, FMUL, FDIV = 0o075000, 0o075010, 0o075020, 0o075030
 
-FLT_MAX = 3.4028234663852886e+38        # 0x7F7FFFFF
-FLT_MIN_NORMAL = 1.1754943508222875e-38  # 0x00800000
-
-
-def f32(x: float) -> int:
-    """Python float -> PDP-11 F-format word. Same bit layout as IEEE-754
-    binary32 but exponent bias 128 (not 127), so shift the exponent field
-    up by one for normal numbers."""
-    w = struct.unpack(">I", struct.pack(">f", x))[0]
-    if w & 0x7F800000:                              # nonzero exponent field
-        w += 1 << 23
-    return w
+FLT_MAX = 2.0**127 * (1 - 2.0**-24)          # largest F number
+FLT_MIN_NORMAL = 2.0**-128                    # smallest
 
 
 def put_f(board, addr: int, x: float) -> None:
-    """Store an F-float as a PDP-11 longword: LOW word at addr, high word
-    at addr+2 (little-endian word order, as SIMH ReadW(A)/ReadW(A+2))."""
-    w = f32(x)
-    board.ram.write_word(addr, w & 0o177777)
-    board.ram.write_word(addr + 2, (w >> 16) & 0o177777)
+    """Store an F-float: sign and exponent word at addr, the rest at addr+2."""
+    number = fp_number(x)
+    board.ram.write_word(addr, number >> 48)
+    board.ram.write_word(addr + 2, number >> 32 & 0o177777)
 
 
 def get_f(board, addr: int) -> float:
     """Read an F-float back from its two words."""
-    w = (board.ram.read_word(addr + 2) << 16) | board.ram.read_word(addr)
-    if w & 0x7F800000:
-        w -= 1 << 23
-    return struct.unpack(">f", struct.pack(">I", w))[0]
+    return float(fp_value(board.ram.read_word(addr) << 48 | board.ram.read_word(addr + 2) << 32))
 
 
 def arm_vector(board, vec: int, handler: int) -> None:
@@ -117,7 +99,9 @@ def test_zero_result_sets_z():
 def test_negative_zero_operands_cleaned():
     # SIMH fis11: sign set with exponent 0 -> +0 before the op, so -0 + -0
     # yields +0 (Z set), not -0.
-    cpu, board = fis_machine(FADD, -0.0, -0.0)
+    cpu, board = fis_machine(FADD, 0.0, 0.0)
+    board.ram.write_word(0o1000, 0o100000)            # -0
+    board.ram.write_word(0o1004, 0o100000)
     cpu.step()
     assert board.ram.read_word(0o1004) == 0 and board.ram.read_word(0o1006) == 0
     assert cpu.state.psw.get(PSW.Z) and not cpu.state.psw.get(PSW.N)
@@ -151,22 +135,23 @@ def test_fdiv_by_zero_traps_244_and_keeps_state():
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o2000             # trapped through 000244
     # the trap loads the vector's PSW, so V/N/C are checked on the PUSHED PSW
-    pushed = board.ram.read_word(0o17772)
+    pushed = board.ram.read_word(0o17774)
     assert pushed & (PSW.V | PSW.N | PSW.C) == PSW.V | PSW.N | PSW.C
     assert not pushed & PSW.Z
     assert get_f(board, 0o1004) == 1.0                # result NOT stored
     assert cpu.state.R[Reg.R5] == 0o1000              # stack NOT popped
     assert cpu.state.fp.fec == 0                      # SIMH fis11: FEC stays 0
     assert cpu.state.R[Reg.SP] == 0o17772             # PC+PSW pushed
-    assert board.ram.read_word(0o17774) == 0o100      # saved PC = FIS instruction
+    assert board.ram.read_word(0o17772) == 0o102      # saved PC = past the FIS instruction
 
 
 def test_fdiv_by_negative_zero_also_traps():
-    cpu, board = fis_machine(FDIV, -0.0, 1.0)         # -0 cleaned -> div by zero
+    cpu, board = fis_machine(FDIV, 0.0, 1.0)
+    board.ram.write_word(0o1000, 0o100000)            # -0 cleaned -> div by zero
     arm_vector(board, 0o244, 0o2000)
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o2000
-    pushed = board.ram.read_word(0o17772)
+    pushed = board.ram.read_word(0o17774)
     assert pushed & (PSW.V | PSW.C) == PSW.V | PSW.C
 
 
@@ -175,7 +160,7 @@ def test_fadd_overflow_traps_244():
     arm_vector(board, 0o244, 0o2000)
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o2000
-    pushed = board.ram.read_word(0o17772)
+    pushed = board.ram.read_word(0o17774)
     assert pushed & PSW.V and not pushed & (PSW.N | PSW.C)
     assert cpu.state.fp.fec == FEC_OVFLO
     assert get_f(board, 0o1004) == FLT_MAX            # accumulator unchanged
@@ -183,11 +168,11 @@ def test_fadd_overflow_traps_244():
 
 
 def test_fdiv_underflow_traps_244():
-    cpu, board = fis_machine(FDIV, 4.0, FLT_MIN_NORMAL)   # 2^-126 / 4 -> 2^-128
+    cpu, board = fis_machine(FDIV, 4.0, FLT_MIN_NORMAL)   # 2^-128 / 4
     arm_vector(board, 0o244, 0o2000)
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o2000
-    pushed = board.ram.read_word(0o17772)
+    pushed = board.ram.read_word(0o17774)
     assert pushed & (PSW.V | PSW.N) == PSW.V | PSW.N  # SIMH fis11: UNFLO -> V=N=1
     assert cpu.state.fp.fec == FEC_UNFLO
     assert get_f(board, 0o1004) == FLT_MIN_NORMAL
@@ -224,12 +209,9 @@ def test_reg7_reads_instruction_space():
     # R7 (PC) as the FIS stack pointer: after the fetch PC = 0o102, so the
     # frame is the instruction stream itself (SIMH isenable for reg 7).
     cpu, board = make_machine("11/03", pc=0o100)
-    w2, w1 = f32(2.0), f32(1.0)
-    program = [0o075007,
-               w2 & 0o177777, (w2 >> 16) & 0o177777,      # fsrc at 0o102/0o104
-               w1 & 0o177777, (w1 >> 16) & 0o177777]      # fac  at 0o106/0o110
-    for i, word in enumerate(program):
-        board.ram.write_word(0o100 + 2 * i, word)
+    board.ram.write_word(0o100, 0o075007)
+    put_f(board, 0o102, 2.0)                          # source
+    put_f(board, 0o106, 1.0)                          # accumulator
     cpu.step()                                        # FADD R7
     assert get_f(board, 0o106) == 3.0
     assert cpu.state.R[Reg.PC] == 0o106               # popped by 4

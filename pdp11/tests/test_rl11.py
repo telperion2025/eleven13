@@ -32,6 +32,7 @@ from pdp11.devices.rl11 import (
     RLDS_LOCK,
     RLMP,
     SEEK_PER_CYL_CYCLES,
+    RLDrive,
 )
 from pdp11.disk_images.container import open_rl
 from pdp11.system_clock import SystemClock
@@ -144,3 +145,35 @@ def test_rl11_snapshot_roundtrip(tmp_path):
     assert dev2.rlcs == dev.rlcs and dev2.rlda == dev.rlda
     with pytest.raises(ValueError):
         dev2.deserialize({"base": 0})
+
+
+def test_rl11_two_drives(tmp_path):
+    clock = SystemClock()
+    board = SystemBoard(PROFILES["11/20"], clock)
+    packs = [open_rl(str(tmp_path / name)) for name in ("a.rl02", "b.rl02")]
+    packs[1].write_sector(0, b"\x34\x12" * 128)
+    dev = RL11(clock, board.dma_host, *(RLDrive(pack) for pack in packs))
+    board.attach_device(RL11_BASE, dev)
+    dev.write_word(RLBA, 0o1000)
+    dev.write_word(RLDA, 0)
+    dev.write_word(RLMP, -128 & 0o177777)
+    dev.write_word(RLCS, 1 << 8 | FNC_READ << 1)
+    run_dma(board, dev)
+    assert board.ram.read_word(0o1000) == 0x1234
+    assert [drive.sectors_read for drive in dev.drives] == [0, 1, 0, 0]
+
+
+def test_new_rl_pack_has_an_empty_bad_sector_list(tmp_path):
+    """An all-zero list would mean that dozens of sectors are bad."""
+    pack = open_rl(str(tmp_path / "new.rl02"))
+    first = pack.sector_count - 40                       # the last track
+    assert pack.read_sector(first)[:8] == b"\xe5\x14\xe5\x14\0\0\0\0"
+    assert set(pack.read_sector(first)[8:]) == {0xFF}
+
+
+def test_used_rl_pack_keeps_its_last_track(tmp_path):
+    path = str(tmp_path / "used.rl02")
+    pack = open_rl(path)
+    pack.write_sector(pack.sector_count - 40, b"\x55" * 256)
+    pack.flush()
+    assert open_rl(path).read_sector(pack.sector_count - 40) == b"\x55" * 256

@@ -21,14 +21,6 @@ PDP-11 opcode map (bits 15-12 = group), Processor Handbook:
 
 from __future__ import annotations
 
-# Spec §2: on the KD11-B (11/20) these microcoded-only opcodes are consumed
-# as no-ops (advance PC, no trap) rather than trapping as reserved (§5.4).
-KD11B_NOOP_HANDLERS = frozenset({
-    "instr_MUL", "instr_DIV", "instr_ASH", "instr_ASHC",
-    "instr_XOR", "instr_SOB", "instr_MARK_SPL", "instr_SXT",
-    "instr_MTPS", "instr_MFPS", "instr_SPL",
-})
-
 from pdp11.cpu.instructions import (  # noqa: E402  (registry order matters not; F401)
     branch,
     cis,
@@ -41,7 +33,6 @@ from pdp11.cpu.instructions import (  # noqa: E402  (registry order matters not;
 )
 
 __all__ = [
-    "KD11B_NOOP_HANDLERS",
     "branch",
     "cis",
     "control",

@@ -1,14 +1,14 @@
 """
 M5: the 11/70 Unibus map (spec §5.7/§6.1) — 31 mapping entries plus the fixed
-I/O page, the register window at 0o172400 (4-byte stride, low word + high
+I/O page, the register window at 0o170200 (4-byte stride, low word + high
 6 bits), and the two DMA faces: dma_host applies the map when MMR3 BME is
 set, massbus_host is direct 22-bit physical (RH70 BAE:BA).
 """
 
 from __future__ import annotations
 
-from pdp11.cpu.mmu import MAP_WINDOW_BASE, MMR3_BME
-from pdp11.memory.map_registers import UnibusMap
+from pdp11.cpu.mmu import MMR3_BME
+from pdp11.memory.map_registers import MAP_WINDOW_BASE, UnibusMap
 from pdp11.tests.cpu_golden import make_machine
 
 
@@ -33,7 +33,7 @@ def test_map_window_read_write():
     assert board.read_word(MAP_WINDOW_BASE + 0) == 0o170000
     assert board.read_word(MAP_WINDOW_BASE + 2) == 0o5
     board.write_word(MAP_WINDOW_BASE + 4, 0o000777)         # entry 1 low word
-    assert board.map.entries[1] == 0o000777
+    assert board.map.entries[1] == 0o000776                 # bit 0 does not exist
     assert board.map.entries[0] == 0o1370000                # entry 0 preserved
 
 

@@ -4,7 +4,7 @@ REFERENCE device implementation for all other drivers (§7).
 
 Registers (octal word offsets from base 177400):
     RKDS  177400  drive status      (read-only, reset 000000)
-    RKER  177402  error register    (read clears it)
+    RKER  177402  error register    (read-only, cleared by control reset)
     RKCS  177404  control/status    (read/write, reset 000200 = DONE)
     RKWC  177406  word count        (read/write, two's-complement)
     RKBA  177410  bus address       (read/write)
@@ -15,15 +15,17 @@ RKCS bit layout (PDP-11 Peripherals Handbook, RK11 section):
     <15>   ERROR  read-only, cleared by GO            0o100000
     <7>    DONE   read-only, 1 when idle/complete      0o000200
     <6>    IE     interrupt enable, read/write        0o000100
+    <5:4>  bus address bits 17-16, read/write         0o000060
     <3:1>  function code, read/write                  0o000016
     <0>    GO     write strobe, reads back 0           0o000001
-Function codes: 0 drive reset, 1 pack acknowledge, 2 seek, 3 release,
-4 read, 5 read header, 6 write, 7 write check.
+Function codes: 0 control reset, 1 write, 2 read, 3 write check, 4 seek,
+5 read check, 6 drive reset, 7 write lock.
 
-Interrupt: vector 000220 at BR5, asserted while DONE & IE — level-based,
-exactly as the hardware's request line (§5.5); a handler that leaves IE
-set with DONE set will be re-vectored, so real drivers clear IE or issue
-a new GO, and so do our tests.
+Interrupt: vector 000220 at BR5, requested once per completed command while
+IE is set, and when IE is set with DONE already up. SEEK and DRIVE RESET only
+start the heads moving: DONE comes up at once, so other drives can be used
+meanwhile, and there is a second interrupt when the heads arrive, with RKCS <13>
+(search complete) set. RKDS <15:13> says which drive an interrupt was for.
 
 RKDA layout: <15:13> drive select, <12:5> cylinder, <4> surface,
 <3:0> sector. RK05 geometry: 2 surfaces x 203 cylinders x 12 sectors of
@@ -37,17 +39,12 @@ asserted while a transfer is active and tick() moves exactly one word
 per call through the DMAHost bus face (one stolen cycle per word, §5.5,
 charged by board.service_dma). Whole 512-byte sectors are buffered in
 the controller; RKDA auto-increments across sectors until RKWC is
-exhausted, then DONE is set and (if IE) vector 220 fires. Writes are
-read-modify-write per sector so a short final transfer cannot clobber
-the sector tail. SEEK schedules completion through SystemClock after a
-cylinder-distance-dependent delay — never a wall-clock read.
+exhausted, then DONE is set and (if IE) vector 220 fires. Writing part of a
+sector fills the rest of it with zeros. SEEK schedules completion through
+SystemClock after a cylinder-distance-dependent delay — never a wall-clock read.
 
-Bit-level details the spec does not pin down (full RKDS/RKER bit sets,
-GO read-back, write-check verify pass, seek-time constants) follow the
-Peripherals Handbook best recollection and are FLAGGED for SIMH
-cross-check (§22.4); see docs/acceptance-checklist.md. v1 models drive
-unit 0 only; pack-ack/release/read-header complete immediately with no
-data path.
+Up to 8 drives. Register bits follow SIMH pdp11_rk.c. Simplification: READ
+CHECK always succeeds.
 
 References:
     PDP-11 Peripherals Handbook (1976), RK11 section (§21);
@@ -59,7 +56,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from pdp11.bus.abstract_bus import BusDevice, DMAHost
+from pdp11.bus.abstract_bus import BusDevice, BusInit, DMAHost
 from pdp11.disk_images.container import (
     RK05_CYLINDERS,
     RK05_SECTOR,
@@ -84,38 +81,53 @@ RKMR = 0o14   # maintenance (stubbed)
 
 # -- RKCS bits ------------------------------------------------------------------
 RKCS_ERROR = 0o100000   # <15> any error (read-only)
+RKCS_HARD = 0o040000    # <14> hard error (read-only)
+RKCS_SCP = 0o020000     # <13> search complete: a seek ended (read-only)
+RKCS_INH = 0o004000     # <11> inhibit bus address increment
 RKCS_DONE = 0o000200    # <7>  ready / command complete (read-only)
 RKCS_IE = 0o000100      # <6>  interrupt enable
+RKCS_MEX = 0o000060     # <5:4> bus address bits 17-16
 RKCS_FCT_MASK = 0o000016  # <3:1> function code
 RKCS_FCT_SHIFT = 1
 RKCS_GO = 0o000001      # <0>  GO strobe (reads 0)
-RKCS_WRITE_MASK = RKCS_IE | RKCS_FCT_MASK | RKCS_GO
+RKCS_RW = RKCS_INH | RKCS_IE | RKCS_MEX | RKCS_FCT_MASK
 
 # -- function codes (RKCS <3:1>) --------------------------------------------------
-FCT_RESET = 0o0
-FCT_PACK_ACK = 0o1
-FCT_SEEK = 0o2
-FCT_RELEASE = 0o3
-FCT_READ = 0o4
-FCT_READ_HEADER = 0o5
-FCT_WRITE = 0o6
-FCT_WRITE_CHECK = 0o7
+FCT_RESET = 0o0          # control reset
+FCT_WRITE = 0o1
+FCT_READ = 0o2
+FCT_WRITE_CHECK = 0o3    # compare memory with the pack, no transfer
+FCT_SEEK = 0o4
+FCT_READ_CHECK = 0o5     # verify checksums, no transfer
+FCT_DRIVE_RESET = 0o6
+FCT_WRITE_LOCK = 0o7
 
 VECTOR = 0o000220   # RK11 interrupt vector
 BR_LEVEL = 5        # BR5
 
-# -- RKDS bits (simplified set, flagged §22.4) ------------------------------------
-RKDS_DRY = 0o000001   # drive ready: a pack is loaded
+# -- RKDS bits -------------------------------------------------------------------
+RKDS_WLK = 0o000040    # <5>  write locked
+RKDS_READY = 0o000700  # <8:6> sector counter OK, drive ready, access ready
+RKDS_RK05 = 0o004000   # <11> always set for an RK05
+RKDS_ACCESS = 0o000100 # <6>  heads settled
+RKDS_ID_SHIFT = 13     # <15:13> drive that interrupted
 
-# -- RKER bits (simplified set, flagged §22.4) ------------------------------------
-RKER_ERROR = 0o100000   # composite: any error occurred
-RKER_NO_PACK = 0o000001  # no cartridge loaded / drive select != 0
-RKER_BAD_ADDR = 0o000002  # RKDA cylinder/sector out of range
+MAX_DRIVES = 8
 
-# -- RKDA fields --------------------------------------------------------------------
-RKDA_DRIVE_MASK = 0o170000
+# -- RKER bits -------------------------------------------------------------------
+RKER_WCE = 0o000001    # write-check mismatch (soft)
+RKER_NXS = 0o000040    # nonexistent sector
+RKER_NXC = 0o000100    # nonexistent cylinder
+RKER_NXD = 0o000200    # nonexistent disk (no cartridge)
+RKER_NXM = 0o002000    # nonexistent memory
+RKER_WLO = 0o020000    # write to a locked drive
+RKER_DRE = 0o100000    # drive error: it was still seeking
+RKER_HARD = 0o177740   # any of these also sets RKCS<14>
+
+# -- RKDA fields -----------------------------------------------------------------
+RKDA_DRIVE_MASK = 0o160000
 RKDA_DRIVE_SHIFT = 13
-RKDA_CYL_MASK = 0o007760
+RKDA_CYL_MASK = 0o017740
 RKDA_CYL_SHIFT = 5
 RKDA_SURF = 0o000020
 RKDA_SECT_MASK = 0o000017
@@ -150,6 +162,8 @@ class RK05:
     def __init__(self, image: RawDiskImage | None = None) -> None:
         self.image = image
         self.cylinder = 0          # current head position
+        self.seek_end: int | None = None   # clock cycle at which a seek ends
+        self.locked = False        # by the WRITE LOCK command
         self.sectors_read = 0      # debugger statistics (§14)
         self.sectors_written = 0
 
@@ -164,14 +178,10 @@ class RK05:
 
     def check_address(self, da: int) -> tuple[int, int, int]:
         """Decode RKDA -> (cylinder, surface, sector); ValueError if the
-        address is not a valid RK05 position (or selects another drive —
-        v1 models drive unit 0 only)."""
-        drive = (da & RKDA_DRIVE_MASK) >> RKDA_DRIVE_SHIFT
+        address is not a valid RK05 position."""
         cyl = (da & RKDA_CYL_MASK) >> RKDA_CYL_SHIFT
         surf = 1 if da & RKDA_SURF else 0
         sect = da & RKDA_SECT_MASK
-        if drive != 0:
-            raise ValueError(f"RKDA selects drive {drive} (v1: drive 0 only)")
         if cyl >= RK05_CYLINDERS or sect >= RK05_SECTORS_PER_TRACK:
             raise ValueError(f"RKDA out of range: cyl={cyl} surf={surf} sect={sect}")
         return cyl, surf, sect
@@ -192,6 +202,18 @@ class RK05:
         self.image.write_sector(rk05_sector_address(cyl, surf, sect), payload)
         self.image.flush()
 
+    _STATE = ("cylinder", "seek_end", "locked", "sectors_read", "sectors_written")
+
+    def serialize(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in self._STATE} | {
+            "image_path": self.image.path if self.image else None}
+
+    def deserialize(self, state: dict[str, Any]) -> None:
+        for name in self._STATE:
+            if name not in state:
+                raise ValueError(f"RK05 snapshot missing {name!r}")
+            setattr(self, name, state[name])
+
 
 class RK11(BusDevice):
     """RK11 controller: register file (window 177400-177417) plus the
@@ -200,13 +222,14 @@ class RK11(BusDevice):
     window_size = 0o20          # 8 word registers = 16 bytes
     name = "RK11"
 
-    def __init__(self, clock: SystemClock, bus: DMAHost,
-                 drive: RK05 | None = None, base: int = RK11_BASE) -> None:
+    def __init__(self, clock: SystemClock, bus: DMAHost, *drives: RK05,
+                 base: int = RK11_BASE) -> None:
+        if len(drives) > MAX_DRIVES:
+            raise ValueError(f"the RK11 takes at most {MAX_DRIVES} drives")
         self._clock = clock
         self._bus = bus             # DMAHost: the bus face transfers go through
         self.base = base
-        self.drive = drive if drive is not None else RK05()
-        self.rkds = 0
+        self.drives = (*drives, *(RK05() for _ in range(MAX_DRIVES - len(drives))))
         self.rker = 0
         self.rkcs = RKCS_DONE
         self.rkwc = 0
@@ -214,37 +237,46 @@ class RK11(BusDevice):
         self.rkda = 0
         self._active = False        # a READ/WRITE transfer holds the NPR line
         self._writing = False
+        self._checking = False      # WRITE CHECK in progress
         self._buffer = bytearray(RK05_SECTOR)
         self._buf_pos = 0           # words moved within the current sector
         self._remaining = 0         # words left per RKWC
-        self._seek_target = 0       # pending seek target (serializable event arg, §15)
+        self._unit = 0              # drive of the last command
+        self._arrived = 0           # drives whose seek ended, one bit each, not yet reported
+        self._controller_event = False   # a command-complete interrupt is due
+        self._interrupting_drive = 0     # RKDS <15:13>
         self.reset()
 
     # -- lifecycle -------------------------------------------------------------
     def reset(self) -> None:
         """Bus init: registers to reset values, any transfer aborted,
-        DONE set (the controller is ready)."""
+        DONE set (the controller is ready). Seeks in progress finish."""
         self.rkcs = RKCS_DONE
         self.rker = 0
         self.rkwc = 0
         self.rkba = 0
         self.rkda = 0
-        self.rkds = RKDS_DRY if self.drive.loaded else 0
         self._active = False
         self._writing = False
+        self._checking = False
         self._buffer = bytearray(RK05_SECTOR)
         self._buf_pos = 0
         self._remaining = 0
+        self._arrived = 0
+        self._controller_event = False
+
+    @property
+    def drive(self) -> RK05:
+        """The drive selected in RKDA."""
+        return self.drives[self.rkda >> RKDA_DRIVE_SHIFT]
 
     # -- register window ---------------------------------------------------------
     def read_word(self, offset: int) -> int:
         reg = offset & 0o177776          # register index = offset >> 1
         if reg == RKDS:
-            return self.rkds & 0o177777
+            return self._status()
         if reg == RKER:
-            value = self.rker             # reading RKER clears it (§10.2)
-            self.rker = 0
-            return value & 0o177777
+            return self.rker & 0o177777
         if reg == RKCS:
             return self.rkcs & 0o177777   # GO reads back 0 (stored cleared)
         if reg == RKWC:
@@ -263,16 +295,20 @@ class RK11(BusDevice):
         elif reg == RKBA:
             self.rkba = v
         elif reg == RKDA:
-            self.rkda = v
+            if self.rkcs & RKCS_DONE:
+                self.rkda = v
         elif reg == RKCS:
-            if v & RKCS_GO:
-                # GO strobe: the same word also carries IE + function
-                self.rkcs = ((self.rkcs & ~(RKCS_DONE | RKCS_ERROR))
-                             | (v & (RKCS_IE | RKCS_FCT_MASK))) & 0o177777
+            if not v & RKCS_IE:
+                self._arrived = 0
+                self._controller_event = False
+            elif self.rkcs & (RKCS_DONE | RKCS_IE) == RKCS_DONE:
+                self._controller_event = True
+            self.rkcs = (self.rkcs & ~RKCS_RW) | (v & RKCS_RW)
+            if v & RKCS_GO and self.rkcs & RKCS_DONE:   # ignored while busy
+                self.rkcs &= ~(RKCS_DONE | RKCS_ERROR | RKCS_HARD | RKCS_SCP)
+                self._controller_event = False
+                self.rker &= RKER_HARD                  # soft errors clear on GO
                 self._go((v & RKCS_FCT_MASK) >> RKCS_FCT_SHIFT)
-            else:
-                # no GO: update IE + function only; DONE/ERROR untouched
-                self.rkcs = (self.rkcs & ~RKCS_WRITE_MASK & 0o177777) | (v & RKCS_WRITE_MASK)
         # RKDS read-only, RKMR stubbed: writes ignored
 
     def read_byte(self, offset: int) -> int:
@@ -294,73 +330,91 @@ class RK11(BusDevice):
         self._active = False
         _log.debug("RK11 GO function %o", fct)
         if fct == FCT_RESET:
-            self.rker = 0
-            self.drive.cylinder = 0
+            self.reset()
+            return
+        self._unit = self.rkda >> RKDA_DRIVE_SHIFT
+        drive = self.drive
+        if not drive.loaded:
+            self._error(RKER_NXD)
+        elif drive.seek_end is not None:
+            self._error(RKER_DRE)
+        elif fct == FCT_WRITE_LOCK:
+            drive.locked = True
             self._complete()
+        elif fct == FCT_DRIVE_RESET:
+            drive.locked = False
+            self._seek(drive, 0)
+        elif self.rkda & RKDA_SECT_MASK >= RK05_SECTORS_PER_TRACK:
+            self._error(RKER_NXS)
+        elif (self.rkda & RKDA_CYL_MASK) >> RKDA_CYL_SHIFT >= RK05_CYLINDERS:
+            self._error(RKER_NXC)
         elif fct == FCT_SEEK:
-            self._seek(fct)
-        elif fct in (FCT_READ, FCT_WRITE, FCT_WRITE_CHECK):
-            self._begin_transfer(fct)
-        else:
-            # pack ack / release / read header: v1 completes immediately with
-            # no data path (flagged §22.4)
+            self._seek(drive, (self.rkda & RKDA_CYL_MASK) >> RKDA_CYL_SHIFT)
+        elif fct == FCT_WRITE and drive.locked:
+            self._error(RKER_WLO)
+        elif fct == FCT_READ_CHECK:
             self._complete()
+        else:
+            self._begin_transfer(fct)
 
-    def _seek(self, fct: int) -> None:
-        """SEEK: schedule completion after the deterministic head-travel
-        delay; the drive's cylinder register updates on completion."""
-        if not self.drive.loaded:
-            self._error(RKER_NO_PACK)
-            return
-        target = (self.rkda & RKDA_CYL_MASK) >> RKDA_CYL_SHIFT
-        if target >= RK05_CYLINDERS:
-            self._error(RKER_BAD_ADDR)
-            return
-        delay = self.drive.seek_delay(target)
-        self._seek_target = target          # bound method: queue stays serializable (§15)
+    def _status(self) -> int:
+        """RKDS, derived from the selected drive."""
+        drive = self.drive
+        status = RKDS_RK05 | self._interrupting_drive << RKDS_ID_SHIFT
+        if drive.loaded:
+            status |= RKDS_READY | (RKDS_WLK if drive.locked else 0)
+            if drive.seek_end is not None:
+                status &= ~RKDS_ACCESS
+        return status
+
+    def _seek(self, drive: RK05, target: int) -> None:
+        """Start the heads moving; the controller is free again at once."""
+        delay = drive.seek_delay(target)
+        drive.cylinder = target
+        drive.seek_end = self._clock.cycle + delay
         self._clock.schedule(delay, self._seek_done)
-
-    def _seek_done(self) -> None:
-        self.drive.cylinder = self._seek_target
         self._complete()
 
+    def _seek_done(self) -> None:
+        """Clock event: the heads of some drive have arrived."""
+        for unit, drive in enumerate(self.drives):
+            if drive.seek_end is not None and drive.seek_end <= self._clock.cycle:
+                drive.seek_end = None
+                self.rkcs |= RKCS_SCP
+                if self.rkcs & RKCS_IE:
+                    self._arrived |= 1 << unit
+
     def _begin_transfer(self, fct: int) -> None:
-        """READ/WRITE: validate pack + address, set up the word count
+        """READ/WRITE/WRITE CHECK on a valid address: set up the word count
         (RKWC is two's complement; 0 means 65536 words), prime the sector
         buffer, and assert the NPR line."""
-        if not self.drive.loaded:
-            self._error(RKER_NO_PACK)
-            return
-        try:
-            self.drive.check_address(self.rkda)
-        except ValueError:
-            self._error(RKER_BAD_ADDR)
-            return
-        self._writing = fct in (FCT_WRITE, FCT_WRITE_CHECK)
-        # WRITE_CHECK is modeled as WRITE in v1: the verify pass is not
-        # modeled (flagged §22.4).
+        self._writing = fct == FCT_WRITE
+        self._checking = fct == FCT_WRITE_CHECK
         n = (0o200000 - self.rkwc) & 0o177777
         self._remaining = n if n else 0o200000     # RKWC=0 -> full 64K words
         self._load_sector()
         self._active = True
 
     def _load_sector(self) -> None:
-        """Prime the controller buffer with the current sector. For writes
-        this is a read-modify-write: a short transfer leaves the sector
-        tail intact instead of clobbering it."""
-        self._buffer = bytearray(self.drive.read_sector(self.rkda))
+        """Prime the controller buffer: with the sector to read, or with zeros
+        for a write, which is what the end of a partly written sector gets."""
+        self._buffer = bytearray(RK05_SECTOR) if self._writing \
+            else bytearray(self.drive.read_sector(self.rkda))
         self._buf_pos = 0
 
     def _complete(self) -> None:
         """Command completion: set DONE; the BR5/220 request asserts while
-        DONE & IE (level-based, §5.5)."""
+        DONE & IE."""
         self.rkcs |= RKCS_DONE
+        self._controller_event = bool(self.rkcs & RKCS_IE)
 
     def _error(self, bit: int) -> None:
         """Record an error in RKER, set RKCS ERROR + DONE; the interrupt
         still fires if IE is set."""
-        self.rker |= bit | RKER_ERROR
-        self.rkcs |= RKCS_DONE | RKCS_ERROR
+        self.rker |= bit
+        self._active = False
+        self.rkcs |= RKCS_ERROR | (RKCS_HARD if bit & RKER_HARD else 0)
+        self._complete()
         _log.info("RK11 error %o (RKER now %o)", bit, self.rker)
 
     # -- NPR cycle stealing (§5.5/§6.1) ----------------------------------------------
@@ -376,57 +430,82 @@ class RK11(BusDevice):
         if not self._active:
             return
         i = self._buf_pos
-        if self._writing:
-            w = self._bus.read_word(self.rkba)          # one bus cycle
-            self._buffer[2 * i] = w & 0o377
-            self._buffer[2 * i + 1] = (w >> 8) & 0o377
-        else:
-            w = self._buffer[2 * i] | (self._buffer[2 * i + 1] << 8)
-            self._bus.write_word(self.rkba, w)           # one bus cycle
-        self.rkba = (self.rkba + 2) & 0o177777
+        addr = ((self.rkcs & RKCS_MEX) << 12) | self.rkba
+        try:
+            if self._writing or self._checking:
+                w = self._bus.read_word(addr)               # one bus cycle
+                if self._writing:
+                    self._buffer[2 * i] = w & 0o377
+                    self._buffer[2 * i + 1] = (w >> 8) & 0o377
+                elif w != self._buffer[2 * i] | (self._buffer[2 * i + 1] << 8):
+                    self._error(RKER_WCE)
+                    return
+            else:
+                w = self._buffer[2 * i] | (self._buffer[2 * i + 1] << 8)
+                self._bus.write_word(addr, w)               # one bus cycle
+        except BusInit:
+            self._error(RKER_NXM)
+            return
+        if not self.rkcs & RKCS_INH:
+            addr += 2
+            self.rkba = addr & 0o177777
+            self.rkcs = (self.rkcs & ~RKCS_MEX) | ((addr >> 12) & RKCS_MEX)
+        self.rkwc = (self.rkwc + 1) & 0o177777
         self._buf_pos = i + 1
         self._remaining -= 1
         if self._remaining == 0 or self._buf_pos >= WORDS_PER_SECTOR:
             if self._writing:
                 self.drive.write_sector(self.rkda, bytes(self._buffer))
             self.rkda = next_disk_address(self.rkda)   # past the sector just done
-            if self._remaining > 0:
-                self._load_sector()
-            else:
+            if self._remaining == 0:
                 self._active = False
                 self._complete()
+            elif (self.rkda & RKDA_CYL_MASK) >> RKDA_CYL_SHIFT >= RK05_CYLINDERS:
+                self._error(RKER_NXC)                  # ran off the end of the pack
+            else:
+                self._load_sector()
 
     # -- interrupts (§6.1: polled by the bus arbiter) --------------------------------
     def interrupt_pending(self) -> tuple[int, int] | None:
-        if (self.rkcs & RKCS_DONE) and (self.rkcs & RKCS_IE):
+        if self._controller_event or self._arrived:
             return (VECTOR, BR_LEVEL)
         return None
+
+    def interrupt_acknowledged(self, vector: int) -> None:
+        """Each event interrupts once: the controller's first, then the drives
+        that finished seeking, lowest first."""
+        if self._controller_event:
+            self._controller_event = False
+            self._interrupting_drive = self._unit
+        else:
+            lowest = self._arrived & -self._arrived
+            self._arrived &= ~lowest
+            self._interrupting_drive = lowest.bit_length() - 1
 
     # -- snapshot contract (§15) --------------------------------------------------------
     def serialize(self) -> dict[str, Any]:
         return {
             "base": self.base,
-            "rkds": self.rkds, "rker": self.rker, "rkcs": self.rkcs,
+            "rker": self.rker, "rkcs": self.rkcs,
             "rkwc": self.rkwc, "rkba": self.rkba, "rkda": self.rkda,
             "active": self._active, "writing": self._writing,
+            "checking": self._checking,
             "buf_pos": self._buf_pos, "remaining": self._remaining,
             "buffer": bytes(self._buffer).hex(),
-            "drive_cylinder": self.drive.cylinder,
-            "sectors_read": self.drive.sectors_read,
-            "sectors_written": self.drive.sectors_written,
-            "image_path": self.drive.image.path if self.drive.image else None,
-            "seek_target": self._seek_target,
+            "unit": self._unit, "arrived": self._arrived,
+            "controller_event": self._controller_event,
+            "interrupting_drive": self._interrupting_drive,
+            "drives": [drive.serialize() for drive in self.drives],
         }
 
     def deserialize(self, state: dict[str, Any]) -> None:
-        keys = ("base", "rkds", "rker", "rkcs", "rkwc", "rkba", "rkda", "active",
-                "writing", "buf_pos", "remaining", "buffer", "drive_cylinder",
-                "sectors_read", "sectors_written", "image_path", "seek_target")
+        keys = ("base", "rker", "rkcs", "rkwc", "rkba", "rkda", "active",
+                "writing", "checking", "buf_pos", "remaining", "buffer", "unit",
+                "arrived", "controller_event", "interrupting_drive", "drives")
         for key in keys:
             if key not in state:
                 raise ValueError(f"RK11 snapshot missing {key!r}")
         self.base = state["base"]
-        self.rkds = state["rkds"]
         self.rker = state["rker"]
         self.rkcs = state["rkcs"]
         self.rkwc = state["rkwc"]
@@ -434,12 +513,15 @@ class RK11(BusDevice):
         self.rkda = state["rkda"]
         self._active = state["active"]
         self._writing = state["writing"]
+        self._checking = state["checking"]
         self._buf_pos = state["buf_pos"]
         self._remaining = state["remaining"]
         self._buffer = bytearray(bytes.fromhex(state["buffer"]))
-        self.drive.cylinder = state["drive_cylinder"]
-        self.drive.sectors_read = state["sectors_read"]
-        self.drive.sectors_written = state["sectors_written"]
-        self._seek_target = state["seek_target"]
+        self._unit = state["unit"]
+        self._arrived = state["arrived"]
+        self._controller_event = state["controller_event"]
+        self._interrupting_drive = state["interrupting_drive"]
+        for drive, saved in zip(self.drives, state["drives"], strict=True):
+            drive.deserialize(saved)
         # the container itself is re-attached by the host (main.py) in M8;
         # v1 restores controller state and records the image path

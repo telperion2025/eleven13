@@ -23,9 +23,18 @@ import pytest
 
 from pdp11.board import SystemBoard
 from pdp11.bus.abstract_bus import BusDevice
+from pdp11.bus.unibus import Unibus
 from pdp11.config.profiles import PROFILES
 from pdp11.devices import dz11, kw11l, rk11_rk05, rx11
-from pdp11.devices.dl11 import BR_LEVEL, DL11, DONE, IE, VECTOR_RX, VECTOR_TX
+from pdp11.devices.dl11 import (
+    BR_LEVEL,
+    DL11,
+    DONE,
+    IE,
+    INPUT_POLL_CYCLES,
+    VECTOR_RX,
+    VECTOR_TX,
+)
 from pdp11.disk_images.container import RK05_SECTOR, open_rk05, open_rx01, rk05_sector_address
 from pdp11.graphics.render_backend import RenderBackend
 from pdp11.graphics.terminal import ConsoleTerminal
@@ -83,7 +92,7 @@ def test_dl11_transmit_path_and_interrupt():
 def test_dl11_receive_path_and_interrupt():
     dl, clock, _b = make_dl11(b"B")
     dl.write_word(0, IE)                                 # RCVSTAT: enable RX interrupt
-    drain(clock, 0o310 + 1)                              # one input pump period
+    drain(clock, INPUT_POLL_CYCLES + 1)                              # one input pump period
     assert dl.read_word(0) & DONE                        # DONE set by pump
     assert dl.interrupt_pending() == (VECTOR_RX, BR_LEVEL)
     assert dl.read_word(2) == ord("B")                   # RCVBUF returns the byte
@@ -96,7 +105,7 @@ def test_dl11_byte_access_either_half():
     drain(clock, 0o1000 + 1)
     assert backend.output == [ord("Z")]
     dl2, clock2, _ = make_dl11(b"Q")
-    drain(clock2, 0o310 + 1)
+    drain(clock2, INPUT_POLL_CYCLES + 1)
     assert dl2.read_byte(2) == ord("Q")                  # RCVBUF via byte read
     assert dl2.read_byte(3) == 0                         # high half of RCVBUF
 
@@ -126,7 +135,7 @@ def test_dl11_prng_seeded_transfer_loop():
     assert backend.output == sent
     got = []
     for _b in received:
-        drain(clock, 0o310 + 1)                    # pump period: load next byte
+        drain(clock, INPUT_POLL_CYCLES + 1)                    # pump period: load next byte
         got.append(dl.read_word(2))                # RCVBUF read clears DONE
     assert got == received
 
@@ -139,28 +148,35 @@ def make_kw11l() -> tuple[kw11l.KW11L, SystemClock]:
     return kw11l.KW11L(clock), clock
 
 
-def test_kw11l_tick_sets_done_and_read_clears_it():
+def test_kw11l_tick_sets_done_and_writing_zero_clears_it():
     kw, clock = make_kw11l()
+    kw.write_word(0, 0)                                      # power-up leaves DONE set
     assert kw.read_word(0) == 0                              # LKS: no DONE, no IE
     assert kw.interrupt_pending() is None
     drain(clock, kw11l.TICK_CYCLES + 1)                      # one 60 Hz tick fires
     assert kw.ticks == 1
     assert kw.read_word(0) & kw11l.DONE                      # DONE set...
-    assert kw.read_word(0) & kw11l.DONE == 0                 # ...reading LKS clears it
+    assert kw.read_word(0) & kw11l.DONE                      # ...and reading leaves it set
+    kw.write_word(0, 0)
+    assert kw.read_word(0) & kw11l.DONE == 0                 # only a write clears it
     drain(clock, kw11l.TICK_CYCLES)
     assert kw.ticks == 2
     drain(clock, kw11l.TICK_CYCLES)
     assert kw.ticks == 3                                     # self-rescheduling
 
 
-def test_kw11l_interrupt_vector_104_br6():
+def test_kw11l_interrupts_once_per_tick_at_vector_100_br6():
     kw, clock = make_kw11l()
-    kw.write_word(0, kw11l.IE)                               # set IE in LKS
-    assert kw.interrupt_pending() is None                    # DONE still clear
+    bus = Unibus(18)
+    bus.attach(kw)
+    kw.write_word(0, kw11l.IE)                               # set IE in LKS, clear DONE
+    assert bus.grant_interrupt() is None
     drain(clock, kw11l.TICK_CYCLES + 1)
-    assert kw.interrupt_pending() == (0o000104, 6)           # vector 104, BR6
-    kw.read_word(0)                                          # clear DONE
-    assert kw.interrupt_pending() is None                    # request drops
+    assert bus.grant_interrupt() == (0o000100, 6)            # vector 100, BR6
+    bus.acknowledge_interrupt(0o000100)
+    assert bus.grant_interrupt() is None                     # one interrupt per tick...
+    drain(clock, kw11l.TICK_CYCLES)
+    assert bus.grant_interrupt() == (0o000100, 6)            # ...without software clearing DONE
 
 
 def test_kw11l_byte_access_and_serialize():
@@ -222,7 +238,7 @@ def test_rk11_reset_and_register_file(tmp_path):
     rk, board, _clock = make_rk11(tmp_path)
     assert rk.window_size == 0o20 and isinstance(rk, BusDevice)
     assert board.read_word(0o177404) & rk11_rk05.RKCS_DONE    # RKCS: DONE at reset
-    assert board.read_word(0o177400) & rk11_rk05.RKDS_DRY     # RKDS: pack loaded
+    assert board.read_word(0o177400) & rk11_rk05.RKDS_READY   # RKDS: pack loaded
     board.write_word(0o177406, 0o177400)                      # RKWC = -256
     board.write_word(0o177410, 0o004000)                      # RKBA
     board.write_word(0o177412, 0o000120)                      # RKDA: cyl 5
@@ -239,15 +255,48 @@ def test_rk11_seek_schedules_completion(tmp_path):
     rk, board, clock = make_rk11(tmp_path)
     board.write_word(0o177412, 5 << rk11_rk05.RKDA_CYL_SHIFT)  # seek to cyl 5
     board.write_word(0o177404, (rk11_rk05.FCT_SEEK << 1) | rk11_rk05.RKCS_IE | rk11_rk05.RKCS_GO)
-    assert not (board.read_word(0o177404) & rk11_rk05.RKCS_DONE)   # busy while seeking
-    assert rk.dma_request() is False
-    delay = rk.drive.seek_delay(5)
-    drain(clock, delay - 1)
-    assert rk.drive.cylinder == 0                          # not yet
-    drain(clock, 2)
-    assert rk.drive.cylinder == 5                          # seek completed
-    assert board.read_word(0o177404) & rk11_rk05.RKCS_DONE
-    assert rk.interrupt_pending() == (rk11_rk05.VECTOR, rk11_rk05.BR_LEVEL)
+    interrupt = (rk11_rk05.VECTOR, rk11_rk05.BR_LEVEL)
+    assert board.read_word(0o177404) & rk11_rk05.RKCS_DONE    # the controller is free
+    assert not board.read_word(0o177400) & rk11_rk05.RKDS_ACCESS   # the heads are moving
+    assert rk.interrupt_pending() == interrupt
+    rk.interrupt_acknowledged(rk11_rk05.VECTOR)
+    assert rk.interrupt_pending() is None
+    drain(clock, rk11_rk05.RK05().seek_delay(5) - 1)
+    assert rk.interrupt_pending() is None                  # not yet
+    drain(clock, 1)
+    assert rk.drive.cylinder == 5
+    assert board.read_word(0o177404) & rk11_rk05.RKCS_SCP  # seek complete
+    assert board.read_word(0o177400) & rk11_rk05.RKDS_ACCESS
+    assert rk.interrupt_pending() == interrupt
+
+
+def test_rk11_several_drives(tmp_path):
+    clock = SystemClock()
+    board = SystemBoard(PROFILES["11/20"], clock)
+    images = [open_rk05(str(tmp_path / f"dk{n}.rk05")) for n in range(2)]
+    rk = rk11_rk05.RK11(clock, board, *map(rk11_rk05.RK05, images))
+    board.attach_device(rk11_rk05.RK11_BASE, rk)
+    pack_sector(images[1], 12, sector_words())
+    seek = (rk11_rk05.FCT_SEEK << 1) | rk11_rk05.RKCS_IE | rk11_rk05.RKCS_GO
+    board.write_word(0o177412, 5 << rk11_rk05.RKDA_CYL_SHIFT)
+    board.write_word(0o177404, seek)                       # drive 0 seeks ...
+    rk.interrupt_acknowledged(rk11_rk05.VECTOR)
+    board.write_word(0o177406, 0o177400)
+    board.write_word(0o177410, 0o4000)
+    board.write_word(0o177412, 1 << 13 | rk11_rk05.RKDA_SURF)
+    board.write_word(0o177404, (rk11_rk05.FCT_READ << 1) | rk11_rk05.RKCS_IE | rk11_rk05.RKCS_GO)
+    assert run_dma(board, rk) == 256                       # ... while drive 1 reads
+    assert board.ram.read_word(0o4000) == 0o100000
+    drain(clock, 1_000_000)
+    rk.interrupt_acknowledged(rk11_rk05.VECTOR)
+    assert board.read_word(0o177400) >> 13 == 1            # drive 1's interrupt
+    assert rk.interrupt_pending() is not None
+    rk.interrupt_acknowledged(rk11_rk05.VECTOR)
+    assert board.read_word(0o177400) >> 13 == 0            # then drive 0's
+    assert rk.interrupt_pending() is None
+    board.write_word(0o177412, 2 << 13)                    # no such drive
+    board.write_word(0o177404, (rk11_rk05.FCT_READ << 1) | rk11_rk05.RKCS_GO)
+    assert board.read_word(0o177402) & rk11_rk05.RKER_NXD
 
 
 def test_rk11_read_sector_via_npr_cycle_stealing(tmp_path):
@@ -314,23 +363,25 @@ def test_rk11_multisector_auto_increment_and_partial(tmp_path):
 
 
 def test_rk11_error_paths(tmp_path):
-    # no pack loaded: data command -> RKER NO_PACK, RKCS ERROR|DONE
+    # no pack loaded: data command -> RKER NXD, RKCS ERROR|DONE
     clock = SystemClock()
     board = SystemBoard(PROFILES["11/20"], clock)
     rk = rk11_rk05.RK11(clock, board, rk11_rk05.RK05(None))
     board.attach_device(rk11_rk05.RK11_BASE, rk)
-    assert board.read_word(0o177400) & rk11_rk05.RKDS_DRY == 0   # no DRY
+    assert board.read_word(0o177400) & rk11_rk05.RKDS_READY == 0
     board.write_word(0o177412, 0)
     board.write_word(0o177404, (rk11_rk05.FCT_READ << 1) | rk11_rk05.RKCS_GO)
     assert board.read_word(0o177404) & rk11_rk05.RKCS_ERROR
-    assert board.read_word(0o177402) & rk11_rk05.RKER_NO_PACK
-    assert board.read_word(0o177402) == 0                  # RKER read cleared it
+    assert board.read_word(0o177402) & rk11_rk05.RKER_NXD
+    assert board.read_word(0o177402) & rk11_rk05.RKER_NXD  # RKER reads don't clear it
+    board.write_word(0o177404, rk11_rk05.RKCS_GO)          # control reset does
+    assert board.read_word(0o177402) == 0
     # bad address: cylinder out of range
     rk2, board2, _ = make_rk11(tmp_path)
-    board2.write_word(0o177412, 0o77760)                   # cyl 0o777
+    board2.write_word(0o177412, 0o17760)                   # cyl 0o377
     board2.write_word(0o177404, (rk11_rk05.FCT_READ << 1) | rk11_rk05.RKCS_GO)
     assert board2.read_word(0o177404) & rk11_rk05.RKCS_ERROR
-    assert board2.read_word(0o177402) & rk11_rk05.RKER_BAD_ADDR
+    assert board2.read_word(0o177402) & rk11_rk05.RKER_NXC
 
 
 def test_rk11_serialize_roundtrip(tmp_path):
@@ -453,6 +504,23 @@ def test_rx11_read_sector_via_tr_handshake(tmp_path):
         got.append(rx.read_word(2) & 0xFF)
         drain(clock, rx11.TR_CYCLES + 1)
     assert bytes(got) == image_sector
+
+
+def test_rx11_second_drive(tmp_path):
+    clock = SystemClock()
+    disks = [open_rx01(str(tmp_path / f"dx{n}.rx01")) for n in range(2)]
+    disks[1].write_sector(0, b"\x5a" * rx11.SECTOR_BYTES)
+    rx = rx11.RX11(clock, *disks)
+    drain(clock, rx11.SEEK_PER_TRACK + 1)
+    rx.write_word(0, rx11.RXCS_DRV | rx11.FCT_READ << 1 | rx11.RXCS_GO)
+    rx.write_word(2, 1)
+    drain(clock, rx11.TR_CYCLES + 1)
+    rx.write_word(2, 0)
+    drain(clock, rx11.TR_CYCLES + 1)
+    drain(clock, rx11.SEEK_PER_TRACK + rx11.CMD_CYCLES + 2)
+    rx.write_word(0, rx11.FCT_EMPTY << 1 | rx11.RXCS_GO)
+    drain(clock, rx11.TR_CYCLES + 1)
+    assert rx.read_word(2) == 0x5a
 
 
 def test_rx11_write_sector_roundtrips_to_container(tmp_path):

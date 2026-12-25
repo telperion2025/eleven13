@@ -22,11 +22,14 @@ from pdp11.devices.tm11 import (
     MTC_GO,
     MTC_IE,
     MTCMA,
+    MTRD,
     MTS,
     RECORD_CYCLES,
     STA_BOT,
     STA_EOF,
+    STA_ILL,
     STA_ONL,
+    STA_WLK,
     TM11,
     TM11_BASE,
 )
@@ -141,8 +144,9 @@ def test_tm11_ema_extends_address():
     dev.write_word(MTC, MTC_IE | (FNC_READ << 1) | MTC_GO | 0o20)  # EMA=1
     drain(clock, RECORD_CYCLES + 1)
     run_dma(board, dev)
-    # EMA bits <5:4> -> <17:16>: xma = 0o400000 | 0o177770
-    assert board.ram.read_word(0o177770) == 0       # low 16 bits untouched path
+    # EMA bits <5:4> are address bits <17:16>
+    assert board.ram.read_word(0o177770) == 0
+    assert bytes(board.ram.read_byte(0o377770 + i) for i in range(8)) == b"12345678"
     assert dev.read_word(MTC) & MTC_DONE
 
 
@@ -158,3 +162,54 @@ def test_tm11_snapshot_roundtrip():
     assert dev2.tape.pos == dev.tape.pos
     with pytest.raises(ValueError):
         dev2.deserialize({"base": 0})
+
+
+def test_tm11_done_is_not_a_unit_bit():
+    """A command written with DONE set still goes to drive 0. RSX-11D writes
+    MTC that way when it boots."""
+    dev, board, clock, _tape = make([b"HELLO"])
+    dev.write_word(MTBRC, -5 & 0o177777)
+    dev.write_word(MTCMA, 0o1000)
+    dev.write_word(MTC, MTC_DONE | FNC_READ << 1 | MTC_GO)
+    assert not dev.read_word(MTS) & STA_ILL
+    drain(clock, RECORD_CYCLES + 1)
+    assert run_dma(board, dev) == 5
+
+
+def test_tm11_missing_drive_is_illegal():
+    dev, _board, _clock, _tape = make([b"HELLO"])
+    dev.write_word(MTC, 1 << 8 | FNC_READ << 1 | MTC_GO)
+    assert dev.read_word(MTS) & STA_ILL
+
+
+def test_tm11_command_while_busy_leaves_the_running_one_alone():
+    dev, board, clock, _tape = make([b"HELLO"])
+    _cmd(dev, FNC_READ, bc=-5, ma=0o1000)
+    dev.write_word(MTC, FNC_WREOF << 1 | MTC_GO)
+    assert dev.read_word(MTS) & STA_ILL
+    drain(clock, RECORD_CYCLES + 1)
+    assert run_dma(board, dev) == 5
+
+
+def test_tm11_reset_cancels_the_command():
+    dev, board, clock, tape = make([b"HELLO"])
+    _cmd(dev, FNC_READ, bc=-5, ma=0o1000)
+    dev.reset()
+    drain(clock, RECORD_CYCLES + 1)
+    assert not dev.dma_request()
+    assert tape.pos == 0
+
+
+def test_tm11_read_register_clock_ticks():
+    dev, _board, _clock, _tape = make([])
+    assert dev.read_word(MTRD) != dev.read_word(MTRD)
+
+
+def test_tm11_tpc_tape_is_write_locked(tmp_path):
+    path = tmp_path / "dist.TPC"
+    path.write_bytes(b"\x03\0ABC\0" b"\0\0" b"\x02\0XY")
+    tape = TapImage(str(path))
+    assert tape.records == [b"ABC", None, b"XY"]
+    clock = SystemClock()
+    dev = TM11(clock, SystemBoard(PROFILES["11/70"], clock).dma_host, tape)
+    assert dev.read_word(MTS) & STA_WLK

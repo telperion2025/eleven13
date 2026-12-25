@@ -5,12 +5,12 @@ Version 1 is complete when all eleven criteria pass. Status after M8:
 | # | Criterion (spec §11) | Status |
 |---|---|---|
 | 1 | All four profiles assemble, enter ODT, run MAINDEC CPU diagnostics to a pass/fail report | profiles assemble, boot ROM path + ODT shell **done in M2**; **M7: the §11.1 harness is in place** (`tests/machine_diagnostics.py`) and reports **4/4 profiles PASS** on the built-in smoke diagnostic (pinned by its tests); real MAINDEC binaries remain operator-supplied artifacts (§22.1) that plug into the same harness |
-| 2 | RT-11 boots from an RX01 image on 11/03 and 11/94 | RX11 driver + RX01 container **done in M4**; boot path verified end-to-end on the 11/03 (`test_console.py::test_rx01_boot_sector_end_to_end`); **11/94 profile assembled and boots the built-in bootstrap in M6** (`test_console.py::test_1194_*`). A *real* RT-11 RX01 image awaits the operator (§22.1) |
-| 3 | RT-11 boots from an RK05 image on 11/20 | RK11/RK05 driver + containers **done in M3**; the full boot path (I/O-page CSR writes → NPR word-at-a-time DMA → BR5/vector-220 completion interrupt) is verified end-to-end with a hand-built boot block (`test_console.py::test_rk05_boot_block_end_to_end`). Booting a *real* RT-11 image awaits an operator-supplied container (§22.1 — no image is fabricated) |
-| 4 | RSTS/E or RSX-11M boots on 11/70 from an RP06 (RH70/Massbus), MMU across kernel/supervisor/user | **M5 done at the machine level**: 11/70 MMU (3-mode I/D APR sets, MMR0-3, aborts via 000250/000004), Unibus map (BME-gated DMA face), RH70+RP06/RP07 Massbus driver, FP11 — `test_mmu.py`, `test_map.py`, `test_fp11.py`, `test_rh70.py`, `test_console.py` (11/70 assembly, RP06 `--disk`, bootstrap + `^` ODT display, MMU-on program path). Booting a *real* RSTS/RSX image awaits an operator-supplied RP06 container (§22.1 — no image is fabricated) |
-| 5 | 11/20 no-ops microcoded-only instructions rather than executing them | **done at CPU level** — `test_1120_noops_microcoded_only_opcodes` + `test_eis_raises_notimplemented_on_eis_fitted_machine` (capability gate, spec §5.4); MAINDEC CK41 cross-check per §22.5 R1 |
+| 2 | RT-11 boots from an RX01 image on 11/03 and 11/94 | RX11 driver + RX01 container **done in M4**; boot path verified end-to-end on the 11/03 (`test_console.py::test_rx01_boot_sector_end_to_end`); **11/94 profile assembled and boots the built-in bootstrap in M6** (`test_console.py::test_1194_*`). **RT-11 V4 boots from RX01 on the 11/03 and runs commands** (`test_rt11.py`) |
+| 3 | RT-11 boots from an RK05 image on 11/20 | RK11/RK05 driver + containers **done in M3**; the full boot path (I/O-page CSR writes → NPR word-at-a-time DMA → BR5/vector-220 completion interrupt) is verified end-to-end with a hand-built boot block (`test_console.py::test_rk05_boot_block_end_to_end`). **RT-11 V4 boots from RK05 on the 11/20** (`test_rt11.py`) |
+| 4 | RSTS/E or RSX-11M boots on 11/70 from an RP06 (RH70/Massbus), MMU across kernel/supervisor/user | **done with RSX-11D V6.2 and Unix, not yet with the two systems named**: RSX-11D generated from its distribution tape and booted from the RP06; Unix V7 and 2.11BSD installed from tape to an RP06 and booted; Unix V6 and 2.9BSD booted from an RL02. These runs were made by hand (operator manual §4), because the images are not in the repository. The parts are tested by `test_mmu.py`, `test_map.py`, `test_fp11.py`, `test_rh70.py`, `test_tu45.py` and `test_simh_compare.py` |
+| 5 | 11/20 traps microcoded-only instructions rather than executing them | **done** — `test_1120_reserved_instruction_trap_for_missing_opcodes`; RT-11 identifies the machine as an 11/15,20 (`test_rt11.py`) |
 | 6 | Console DL11 traffic end-to-end with the VT100 frontend on all profiles | **done in M7** — DL11 console + run loop (M2, `device_unit.py`, `test_console.py`) plus the real VT100/VT52 state machines and the LA36 hardcopy (`graphics/vt100.py`, `graphics/la36.py`), wired by `--console` in `main.py`; end-to-end banner/ODT traffic through the VT100 frontend is tested on all four profiles (`test_console.py::test_1103_bootstrap_via_default_vt100_frontend` et al., `test_vt100.py`, `test_la36.py`) |
-| 7 | Timing tests: KW11-L ticks, Q-Bus DMA, Unibus NPR priority interact causally (not wall clock) | scheduler core **done** (`test_clock_is_deterministic_across_replays`, `test_clock_events_drain_during_run`); Unibus NPR/BR arbitration **done in M2** (`test_unibus.py`); KW11-L 16 667-cycle tick + vector 000104/BR6 and RK11 seek/transfer scheduling **done in M3** (`device_unit.py`: `test_kw11l_*`, `test_rk11_seek_*`, `test_rk11_read_sector_via_npr_cycle_stealing`); Q-Bus DMA M4 |
+| 7 | Timing tests: KW11-L ticks, Q-Bus DMA, Unibus NPR priority interact causally (not wall clock) | scheduler core **done** (`test_clock_is_deterministic_across_replays`, `test_clock_events_drain_during_run`); Unibus NPR/BR arbitration **done in M2** (`test_unibus.py`); KW11-L 16 667-cycle tick + vector 000100/BR6 and RK11 seek/transfer scheduling **done in M3** (`device_unit.py`: `test_kw11l_*`, `test_rk11_seek_*`, `test_rk11_read_sector_via_npr_cycle_stealing`); Q-Bus DMA M4 |
 | 8 | Mid-boot snapshot restores byte-identically and continues identically | M8 (snapshot.py; device serialize contract already in place) |
 | 9 | Power-fail/restore (vector 000024) exercised with orderly shutdown + auto-restart | M8 (`--powerfail`/`--powerrestore`) |
 | 10 | Every container format (incl. SIMH `.tap`) round-trips a SIMH-created image | RK05/RX01 raw containers round-trip byte-exactly **done in M3** (`test_containers.py`, incl. format sniffing by file size); `.tap` magtape and `.hp` headers land M8 with tm11/rh70, and the SIMH cross-read test is the M8 gate |
@@ -41,34 +41,20 @@ Version 1 is complete when all eleven criteria pass. Status after M8:
 3. §17.5's `io_page.py` imported `Optional` without using it; removed so the
    ruff zero-findings gate (§18.2) holds. §17.6's semicolon-joined enum lines
    were split for the same reason (E702).
-4. On the 11/20 no-op path (spec §5.4 "advance PC, no trap"), operands are
-   still resolved/consumed so PC lands past the whole instruction (an
-   immediate literal is fetched and skipped) — the only self-consistent
-   reading for a machine with embedded addressing modes. Flagged for the
-   SIMH cross-check loop (§22.4) against a MAINDEC CK41 run (§22.5 R1).
+4. The spec used to say the 11/20 consumes microcoded-only opcodes as no-ops.
+   SIMH and RT-11's processor probe both expect a trap through 000010, so the
+   spec and the code were corrected.
 5. `pyproject.toml` adds `python_files` for the §3-fixed test module names
    (`cpu_golden.py`, `device_unit.py`, `machine_diagnostics.py`) so pytest
    collects them alongside `test_*.py`.
-6. RK11/RK05 hardware details the spec names but does not bit-pin
-   (§10.2 lists the registers only) follow the PDP-11 Peripherals Handbook
-   best recollection and are **flagged for the SIMH cross-check (§22.4)**:
-   RKCS function codes 0/1/2/3/4/5/6/7 = reset/pack-ack/seek/release/read/
-   read-header/write/write-check; RKDA layout drive <15:13>, cylinder
-   <12:5>, surface <4>, sector <3:0>; RKCS GO reads back 0; interrupt is
-   level-based while DONE & IE at vector 000220/BR5; the simplified
-   RKDS/RKER bit sets (`RKDS_DRY`, `RKER_ERROR/NO_PACK/BAD_ADDR`); seek
-   time = 5000 + 800·Δcyl bus cycles; writes are read-modify-write per
-   sector; write-check is modeled as write (verify pass not modeled);
-   v1 models drive unit 0 only. If SIMH disagrees on any bit, the driver
-   docstring and this list are the single place to change.
-7. §16 states "4879 sectors total (2 surfaces × 203 cylinders × 12
-   sectors)" — 2×203×12 = 4872, so the container keeps the spec's 4879
-   sectors (4872 geometry-addressable + spare sectors); geometry
-   addressing covers 0..4871 (`rk05_sector_address(202,1,11) == 4871`).
-8. §11.3 "RT-11 boots from an RK05 image on the 11/20 profile" needs a real
-   RT-11 container, which is not fabricated here (§22.1): the milestone's
-   boot *path* is proven with a hand-built boot block; supplying the image
-   is with the operator (Andrew, who has SIMH images).
+6. RK11/RK05: function codes, register bits and error handling follow the
+   RK11-C manual and SIMH pdp11_rk.c (0-7 = control reset, write, read, write
+   check, seek, read check, drive reset, write lock). An earlier version used
+   other codes, which no DEC software could drive. v1 models drive unit 0 only;
+   seek time = 5000 + 800·Δcyl bus cycles.
+7. §16 used to say 4879 sectors for "2 surfaces × 203 cylinders × 12 sectors",
+   which is 4872. New images have 4872; existing 4879-sector files still load.
+8. Criteria §11.2 and §11.3 are met with real RT-11 disks from `images/`.
 9. M4 added `"dz11"` to the 11/03 profile's `default_devices` (§17.2 table
    lists it only implicitly via §7 P1 "03, 70, 94" + §12 M4) — recorded
    here as a deliberate, documented extension of the starter profile.
@@ -252,12 +238,12 @@ Version 1 is complete when all eleven criteria pass. Status after M8:
     the trap fires between instructions with the usual pushed PC/PSW. The
     ">= 2 ms simulated remaining" grace is the cycle gap between the two
     flags (operator-chosen); documented in `traps.power_fail`.
-32. SIMH `.tap` framing follows the §16 text: LE32 length + payload + LE32
-    trailer (verified on read), bare zero = tape mark, final bare zero = EOF
-    mark, physical EOF = EOM. A zero-length *data* record is indistinguishable
-    from a tape mark (inherent to the framing) — flagged §22.4. Round-trips are
-    byte-identical for everything this emulator writes (`test_simh_containers.py`);
-    the SIMH cross-read of an operator-supplied real `.tap` remains §22.1.
+32. SIMH `.tap` framing follows SIMH: LE32 length + payload (padded to an even
+    length) + LE32 trailer (verified on read), a bare zero = tape mark,
+    `FFFFFFFF` = end of medium, `FFFFFFFE` = erase gap, bit 31 of a length =
+    record read with an error. A zero-length *data* record is indistinguishable
+    from a tape mark (inherent to the framing). Tapes written by other tools
+    are read too: the Unix V7 and 2.11BSD distribution tapes.
 33. M8 coverage pass for the §18.2 gate found a real M5 bug: **CLRf with a
     register operand (mode 0) never cleared the AC** — `_write_fp` returns
     early for mode 0 and the CLRf branch didn't store (`cpu/instructions/fp11.py`,
@@ -352,3 +338,22 @@ Version 1 is complete when all eleven criteria pass. Status after M8:
     pdp11/tests/test_cis.py. Known corners flagged §22.4: forced-packed
     reads accept sign nibble D only (SIMH also takes B), and a packed declared
     type in a numeric-format CVT is treated as unsigned zoned.
+
+### Comparison with SIMH
+
+`test_simh_compare.py` runs random cases of the base, EIS, FIS, floating-point,
+memory management and trap instructions on SIMH's 11/03, 11/20, 11/70 and 11/94
+and on eleven13's, and compares registers, memory and status. `test_rt11.py`
+boots RT-11 V4 and V5.3. The numbered notes above are history: where they
+disagree with DESIGN.md or with the module docstrings, those are right. That
+holds above all for notes 14 to 16, 18 and 19 (data space, Unibus map address,
+MMU aborts, RP registers, floating-point word order).
+
+Known differences from real hardware that these tests do not cover:
+
+- CIS has not been compared with SIMH.
+- The 11/94 is modelled as a Q-bus machine with a 22-bit map at 170400. The real
+  one has a Unibus, with the same map as the 11/70.
+- There is no cache; its registers only remember what is written to them.
+- Error correction, the drives' maintenance registers and writing sector headers
+  are not modelled on the RH70.

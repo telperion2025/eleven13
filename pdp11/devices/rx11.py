@@ -57,7 +57,7 @@ RXCS_DRV = 0o000020
 RXCS_DONE = 0o000040
 RXCS_IE = 0o000100
 RXCS_TR = 0o000200
-RXCS_INIT = 0o020000
+RXCS_INIT = 0o040000
 RXCS_ERR = 0o100000
 RXCS_ROUT = RXCS_ERR | RXCS_TR | RXCS_IE | RXCS_DONE
 RXCS_RW = RXCS_IE
@@ -111,12 +111,13 @@ class RX11(BusDevice):
     name = "RX11"
 
     def __init__(self, clock: SystemClock, image: RawDiskImage | None = None,
+                 image1: RawDiskImage | None = None, *,
                  base: int = RX11_BASE, writable: bool = True) -> None:
         self._clock = clock
         self.base = base
-        self.image = image
+        self.images = (image, image1)    # drives 0 and 1
         self.writable = writable
-        self.track = 0               # current head track
+        self.tracks = [0, 0]         # current head track of each drive
         self.csr = 0
         self.dbr = 0
         self.esr = 0
@@ -128,11 +129,21 @@ class RX11(BusDevice):
         self._sector = 0
         self.reset()
 
+    @property
+    def unit(self) -> int:
+        """The drive selected in RXCS."""
+        return 1 if self.csr & RXCS_DRV else 0
+
+    @property
+    def image(self) -> RawDiskImage | None:
+        return self.images[self.unit]
+
     # -- lifecycle -------------------------------------------------------------
     def reset(self) -> None:
         """INIT: registers clear; with a diskette loaded the controller runs
         an implicit init (reads track 1 sector 1 into the buffer, sets
         RXES_ID | RXES_DRDY, DONE). Without one: error 0o10."""
+        self._clock.cancel_owned_by(self)
         self.csr = 0
         self.dbr = 0
         self.esr = 0
@@ -234,7 +245,8 @@ class RX11(BusDevice):
         elif self.state == RWDT:
             self._track = self.dbr & 0o377
             self.state = RWXFR
-            self._clock.schedule(SEEK_PER_TRACK * abs(self._track - self.track), self._svc)
+            distance = abs(self._track - self.tracks[self.unit])
+            self._clock.schedule(SEEK_PER_TRACK * distance, self._svc)
         elif self.state == RWXFR:
             self._rw_sector(fct)
         elif self.state == CMD_COMPLETE:
@@ -244,7 +256,7 @@ class RX11(BusDevice):
             else:
                 self._done(0, 0)
         elif self.state == INIT_COMPLETE:
-            self.track = 1
+            self.tracks[0] = 1
             self._read_container_sector(1, 1)
             self._done(RXES_ID, 0)
 
@@ -259,7 +271,7 @@ class RX11(BusDevice):
         if self._sector == 0 or self._sector > RX01_SECTORS_PER_TRACK:
             self._done(0, ECODE_BAD_SECTOR)
             return
-        self.track = self._track
+        self.tracks[self.unit] = self._track
         if fct == FCT_WRDEL:
             self.esr |= RXES_DD
         if fct == FCT_READ:
@@ -289,6 +301,7 @@ class RX11(BusDevice):
         RXDB <- RXES, back to IDLE."""
         self.state = IDLE
         self.csr |= RXCS_DONE
+        self.rearm_interrupt(VECTOR)
         self.esr = (self.esr | esr_flags) & ~RXES_DRDY
         if self.image is not None:
             self.esr |= RXES_DRDY
@@ -308,13 +321,13 @@ class RX11(BusDevice):
     def serialize(self) -> dict[str, Any]:
         return {"base": self.base, "csr": self.csr, "dbr": self.dbr, "esr": self.esr,
                 "ecode": self.ecode, "state": self.state, "bptr": self.bptr,
-                "track": self.track, "buf": bytes(self.buf).hex(),
+                "tracks": list(self.tracks), "buf": bytes(self.buf).hex(),
                 "writable": self.writable,
-                "image_path": self.image.path if self.image else None}
+                "image_paths": [i.path if i else None for i in self.images]}
 
     def deserialize(self, state: dict[str, Any]) -> None:
-        keys = ("base", "csr", "dbr", "esr", "ecode", "state", "bptr", "track",
-                "buf", "writable", "image_path")
+        keys = ("base", "csr", "dbr", "esr", "ecode", "state", "bptr", "tracks",
+                "buf", "writable", "image_paths")
         for key in keys:
             if key not in state:
                 raise ValueError(f"RX11 snapshot missing {key!r}")
@@ -325,6 +338,6 @@ class RX11(BusDevice):
         self.ecode = state["ecode"]
         self.state = state["state"]
         self.bptr = state["bptr"]
-        self.track = state["track"]
+        self.tracks = list(state["tracks"])
         self.buf = bytearray(bytes.fromhex(state["buf"]))
         self.writable = state["writable"]

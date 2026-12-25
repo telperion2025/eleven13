@@ -43,15 +43,19 @@ def test_gui_alone_needs_no_machine_flag() -> None:
 def test_setup_to_argv_maps_every_form_field() -> None:
     argv = setup_to_argv(
         machine="11/03", memory="0o40000",
-        disks=["a.img", "b.img"], rls=["rl.img"], tapes=["t.tap"], paper_tapes=["p.pt"],
-        bootrom="rom.bin", throttle=True, debug=True, vt11=True,
+        disks=["a.img", "b.img"], rks=["rk.img"], rls=["rl.img"], rps=["rp.img"],
+        tapes=["t.tap"], tus=["u.tap"],
+        paper_tapes=["p.pt"],
+        bootrom="rom.bin", boot="rk", throttle=True, debug=True, vt11=True,
         save="s.json", restore="r.json",
         powerfail=(True, "0o100000"), powerrestore=(False, ""))
     args = build_arg_parser().parse_args(argv)
     assert args.machine == "11/03" and args.gui is True
     assert args.memory == 0o40000
     assert args.disk == ["a.img", "b.img"] and args.rl == ["rl.img"]
-    assert args.tape == ["t.tap"] and args.papertape == ["p.pt"]
+    assert args.rp == ["rp.img"]
+    assert args.rk == ["rk.img"] and args.boot == "rk"
+    assert args.tape == ["t.tap"] and args.tu == ["u.tap"] and args.papertape == ["p.pt"]
     assert args.bootrom == "rom.bin" and args.throttle and args.debug and args.vt11
     assert args.save == "s.json" and args.restore == "r.json"
     assert args.powerfail == "0o100000" and args.powerrestore is None
@@ -60,6 +64,7 @@ def test_setup_to_argv_maps_every_form_field() -> None:
 def test_setup_to_argv_omits_unset_fields() -> None:
     argv = setup_to_argv(machine="11/20", powerfail=(True, ""), powerrestore=(False, "0o200000"))
     args = build_arg_parser().parse_args(argv)
+    assert args.boot is None and args.rk is None
     assert args.disk is None and args.memory is None and args.save is None
     assert args.throttle is False and args.debug is False and args.vt11 is False
     assert args.powerfail == "0o100000"      # flag without value -> const default

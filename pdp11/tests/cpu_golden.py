@@ -15,6 +15,8 @@ Hand-assembled words used below (octal):
 
 from __future__ import annotations
 
+from fractions import Fraction
+from math import frexp
 from typing import Any
 
 import pytest
@@ -23,6 +25,7 @@ from pdp11.board import SystemBoard
 from pdp11.config.profiles import PROFILES
 from pdp11.cpu.core import CPU
 from pdp11.cpu.registers import PSW, Reg
+from pdp11.memory.ram import RAM
 from pdp11.system_clock import SystemClock
 
 
@@ -41,6 +44,24 @@ def make_machine(profile_key: str = "11/20", ram_words: int = 0o20000,
     cpu.state.R[Reg.PC] = pc
     cpu.state.R[Reg.SP] = sp
     return cpu, board
+
+
+def fp_number(x: float) -> int:
+    """A Python float as a 64-bit PDP-11 D-format number (F is its top half)."""
+    if not x:
+        return 0
+    mantissa, exponent = frexp(abs(x))                  # 0.5 <= mantissa < 1
+    return (x < 0) << 63 | (exponent + 128) << 55 | int(mantissa * 2**56) - (1 << 55)
+
+
+def fp_value(number: int) -> Fraction:
+    """The exact value of a 64-bit PDP-11 D-format number."""
+    exponent = number >> 55 & 0o377
+    if not exponent:
+        return Fraction(0)
+    fraction = Fraction(number & (1 << 55) - 1 | 1 << 55, 1 << 56)
+    magnitude = fraction * Fraction(2) ** (exponent - 128)
+    return -magnitude if number >> 63 else magnitude
 
 
 def step_n(cpu: CPU, n: int) -> list[tuple[int, int]]:
@@ -128,7 +149,7 @@ def test_golden_mov_reg():
 
 def test_golden_movb_immediate():
     cpu, _ = one_step([0o112700, 0o000101], regs={0: 0o177777})  # MOVB #0o101,R0
-    assert cpu.state.R[0] == 0o177501                            # low byte only; high kept
+    assert cpu.state.R[0] == 0o000101                            # sign-extends into the register
     assert psw_bits(cpu)[:3] == (False, False, False)
 
 
@@ -286,8 +307,8 @@ def test_reserved_opcode_traps_to_000010():
     cpu.step()
     assert cpu.state.R[Reg.PC] == 0o002000
     assert cpu.state.R[Reg.SP] == 0o017772                                 # two words pushed
-    assert b.ram.read_word(0o017774) == 0o000102                           # saved PC (after fetch)
-    assert b.ram.read_word(0o017772) == 0                                  # saved PSW
+    assert b.ram.read_word(0o017774) == 0                                  # PSW pushed first
+    assert b.ram.read_word(0o017772) == 0o000102                           # then PC (after fetch)
 
 
 def test_bus_error_odd_word_traps_to_000004():
@@ -298,7 +319,7 @@ def test_bus_error_odd_word_traps_to_000004():
     cpu.step()                                                             # MOV #1,R1
     cpu.step()                                                             # MOV @R1,R2 -> bus error
     assert cpu.state.R[Reg.PC] == 0o003000
-    assert b.ram.read_word(0o017774) == 0o000104  # faulting instruction addr
+    assert b.ram.read_word(0o017772) == 0o000106                           # PC past the instruction
 
 
 def test_nonexistent_memory_traps_to_000004():
@@ -309,22 +330,17 @@ def test_nonexistent_memory_traps_to_000004():
     assert cpu.state.R[Reg.PC] == 0o003000
 
 
-def test_1120_noops_microcoded_only_opcodes():
-    """§5.4/§11.5: on the 11/20, MUL (with an immediate operand word) is
-    consumed as a no-op — PC advances past the whole instruction, no trap,
-    no register/flag change."""
-    cpu, b = make_machine(program=[0o070027, 0o000005, 0o000240], pc=0o000100)  # MUL #5,R0
-    b.ram.write_word(0o000010, 0o007000)  # reserved vector: must NOT fire
-    cpu.state.R[0] = 0o000007
-    cpu.step()
-    assert cpu.state.R[Reg.PC] == 0o000104  # opcode + operand consumed
-    assert cpu.state.R[0] == 0o000007                                      # nothing executed
-    cpu.step()                                                             # NOP
-    assert cpu.state.R[Reg.PC] == 0o000106
-    # XOR (double-operand) also no-ops
-    cpu, _ = make_machine(program=[0o074102, 0o000240], pc=0o000100)        # XOR R1,R2
-    cpu.step()
-    assert cpu.state.R[Reg.PC] == 0o000102 and cpu.state.R[2] == 0
+def test_1120_reserved_instruction_trap_for_missing_opcodes():
+    """The 11/20 has no EIS: MUL and XOR take the reserved-instruction trap
+    (vector 10), like every opcode the machine does not implement."""
+    for word in (0o070027, 0o074102):                                      # MUL #n,R0 ; XOR R1,R2
+        cpu, b = make_machine(program=[word, 0o000005], pc=0o000100)
+        b.ram.write_word(0o000010, 0o007000)
+        cpu.state.R[0] = 0o000007
+        cpu.step()
+        assert cpu.state.R[Reg.PC] == 0o007000
+        assert b.ram.read_word(cpu.state.R[Reg.SP]) == 0o000102            # PC after the opcode
+        assert cpu.state.R[0] == 0o000007 and cpu.state.R[2] == 0          # nothing executed
 
 
 def test_fis_reserved_on_kd11b_without_eis_cap():
@@ -350,17 +366,15 @@ def test_tbit_trace_trap():
     assert cpu.state.R[Reg.PC] == 0o004000
 
 
-class _FakeDev:
+class _FakeDev(RAM):
     """Minimal interrupt source for priority tests (§5.5)."""
 
     def __init__(self, vector: int, ipl: int) -> None:
+        super().__init__(1)
         self._req: tuple[int, int] | None = (vector, ipl)
 
     def interrupt_pending(self) -> tuple[int, int] | None:
         return self._req
-
-    def dma_request(self) -> bool:
-        return False                       # BusDevice default (M2 arbitration)
 
 
 def test_interrupt_priority_logic():

@@ -49,7 +49,7 @@ VECTOR_TX = 0o000064   # transmitter interrupt vector
 BR_LEVEL = 4           # both DL11 interrupts are BR4
 
 TX_CYCLES = 0o1000         # ~512 cycles (~77 µs at 150 ns) per transmitted byte
-INPUT_POLL_CYCLES = 0o310  # input pump period: 200 bus cycles
+INPUT_POLL_CYCLES = 0o15000  # input pump period: ~1 ms, i.e. 9600 baud
 
 
 class DL11(BusDevice):
@@ -81,6 +81,7 @@ class DL11(BusDevice):
         self.rx_ie = False
         self.tx_ie = False
         self._pump_on = True
+        self._clock.cancel_owned_by(self)
         self._clock.schedule(INPUT_POLL_CYCLES, self._pump)
 
     def _pump(self) -> None:
@@ -94,6 +95,7 @@ class DL11(BusDevice):
                 if b is not None:
                     self.rxbuf = b & 0o377
                     self.rx_done = True
+                    self.rearm_interrupt(VECTOR_RX)
                     _log.debug("DL11 RX byte %o -> DONE", b)
             self._clock.schedule(INPUT_POLL_CYCLES, self._pump)
 
@@ -104,6 +106,7 @@ class DL11(BusDevice):
         byte = self._tx_byte
         self._terminal.write(byte)
         self.tx_done = True
+        self.rearm_interrupt(VECTOR_TX)
         _log.debug("DL11 TX byte %o complete", byte)
 
     # -- register window (offsets are byte offsets from base) ------------------
@@ -144,12 +147,17 @@ class DL11(BusDevice):
             self.write_word(offset & 0o177776, (value & 0o377) << 8)
 
     # -- interrupts (§6.1: polled by the bus arbiter) ---------------------------
-    def interrupt_pending(self) -> tuple[int, int] | None:
+    def interrupt_requests(self) -> list[tuple[int, int]]:
+        requests = []
         if self.rx_done and self.rx_ie:
-            return (VECTOR_RX, BR_LEVEL)
+            requests.append((VECTOR_RX, BR_LEVEL))
         if self.tx_done and self.tx_ie:
-            return (VECTOR_TX, BR_LEVEL)
-        return None
+            requests.append((VECTOR_TX, BR_LEVEL))
+        return requests
+
+    def interrupt_pending(self) -> tuple[int, int] | None:
+        requests = self.interrupt_requests()
+        return requests[0] if requests else None
 
     # -- snapshot contract (§15) ------------------------------------------------
     def serialize(self) -> dict[str, Any]:

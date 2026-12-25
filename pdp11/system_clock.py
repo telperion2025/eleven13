@@ -52,6 +52,13 @@ class SystemClock:
         self._seq += 1              # stable order for events due on the same cycle
         heapq.heappush(self._queue, (self._cycle + after_cycles, self._seq, callback))
 
+    def cancel_owned_by(self, owner: object) -> None:
+        """Drop every pending event whose callback is a method of `owner`.
+        A device reset uses this so that an aborted operation cannot complete
+        later and a self-rescheduling tick is not started twice."""
+        self._queue = [e for e in self._queue if getattr(e[2], "__self__", None) is not owner]
+        heapq.heapify(self._queue)
+
     # -- snapshot support (§15) ---------------------------------------------------
     def pending_events(self) -> list[tuple[int, int, Callable[[], None]]]:
         """A sorted copy of the (due_cycle, seq, callback) queue — the snapshot

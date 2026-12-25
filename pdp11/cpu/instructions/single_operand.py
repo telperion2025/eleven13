@@ -12,8 +12,8 @@ Condition-code rules per the Processor Handbook:
     NEG: -v, N Z, V=(v==0o100000), C=(v!=0)
     ADC/SBC: add/sub the old C; V/C per handbook carry rules
     TST: N Z, V=0, C=0
-    ROR/ROL: rotate through C; N Z from result, V=0, C=shifted-out bit
-    ASR: arithmetic shift right, bit 15 preserved, C=bit 0, V=0
+    ROR/ROL: rotate through C; N Z from result, C=shifted-out bit, V=N XOR C
+    ASR: arithmetic shift right, bit 15 preserved, C=bit 0, V=N XOR C
     ASL: bit 15 -> C, 0 into bit 0, V = N XOR C (sign changed)
     SWAB: swap bytes; N,Z from result bits <7:0>; V=0, C=0
 Byte variants operate on bits <7:0> (N = bit 7).
@@ -46,8 +46,9 @@ def _single(cpu: CPU, sub_op: int, is_byte: bool) -> None:
     st = cpu.state
     bus = cpu.bus
     assert bus is not None
-    ea = resolve_operand(st, bus, dst_spec, False, is_byte)
-    old = read_op(cpu, dst_spec, ea, is_byte)
+    ea = resolve_operand(st, bus, dst_spec, is_byte)
+    # CLR and TST do not read and rewrite; the others do
+    old = 0 if sub_op == 0o50 else read_op(cpu, dst_spec, ea, is_byte, modify=sub_op != 0o57)
     psw = st.psw
     mask = BYTE_MASK if is_byte else WORD_MASK
     sign = 0o200 if is_byte else SIGN_BIT
@@ -81,7 +82,7 @@ def _single(cpu: CPU, sub_op: int, is_byte: bool) -> None:
         carry = 1 if psw.get(PSW.C) else 0
         result = (old + carry) & mask
         _nz(psw, result, is_byte)
-        top = 0o177 if is_byte else 0o177777
+        top = 0o377 if is_byte else 0o177777
         psw.set(PSW.V, old == (0o177 if is_byte else 0o077777) and carry == 1)
         psw.set(PSW.C, old == top and carry == 1)  # 0o177777 + 1 wraps to 0
     elif sub_op == 0o56:                          # SBC: subtract old carry
@@ -94,26 +95,27 @@ def _single(cpu: CPU, sub_op: int, is_byte: bool) -> None:
         _nz(psw, old, is_byte)
         psw.set(PSW.V, False)
         psw.set(PSW.C, False)
+        return                                    # TST never writes its operand
     elif sub_op == 0o60:                          # ROR: rotate right through C
         c_in = 1 if psw.get(PSW.C) else 0
         c_out = old & 1
         result = ((old >> 1) | (c_in << (15 if not is_byte else 7))) & mask
         _nz(psw, result, is_byte)
-        psw.set(PSW.V, False)
         psw.set(PSW.C, bool(c_out))
+        psw.set(PSW.V, psw.get(PSW.N) != bool(c_out))  # V = N XOR C
     elif sub_op == 0o61:                          # ROL: rotate left through C
         c_in = 1 if psw.get(PSW.C) else 0
         c_out = (old >> (7 if is_byte else 15)) & 1
         result = ((old << 1) | c_in) & mask
         _nz(psw, result, is_byte)
-        psw.set(PSW.V, False)
         psw.set(PSW.C, bool(c_out))
+        psw.set(PSW.V, psw.get(PSW.N) != bool(c_out))  # V = N XOR C
     elif sub_op == 0o62:                          # ASR: arithmetic shift right
         c_out = old & 1
         result = ((old >> 1) | (old & sign)) & mask   # sign bit preserved
         _nz(psw, result, is_byte)
-        psw.set(PSW.V, False)
         psw.set(PSW.C, bool(c_out))
+        psw.set(PSW.V, psw.get(PSW.N) != bool(c_out))  # V = N XOR C
     elif sub_op == 0o63:                          # ASL: bit 15 -> C, 0 into bit 0
         c_out = (old >> (7 if is_byte else 15)) & 1
         result = (old << 1) & mask
@@ -153,17 +155,19 @@ _register_single_operand()
 
 @opcode(0o000300, mask=0o177700, fmt="dst")       # SWAB (word only)
 def instr_SWAB(cpu: CPU) -> None:
-    """SWAB dst: swap the two bytes of dst. N,Z from result bits <7:0>; V=0; C=0."""
+    """SWAB dst: swap the two bytes of dst. N,Z from result bits <7:0>; C=0;
+    V=0, except on the 11/20, which leaves it alone."""
     dst_spec = cpu.last_op_word & 0o77
     st = cpu.state
     bus = cpu.bus
     assert bus is not None
-    ea = resolve_operand(st, bus, dst_spec, False, False)
-    old = read_op(cpu, dst_spec, ea, False)
+    ea = resolve_operand(st, bus, dst_spec)
+    old = read_op(cpu, dst_spec, ea, False, modify=True)
     result = ((old << 8) | (old >> 8)) & WORD_MASK
-    write_op(cpu, dst_spec, ea, result, False)
     psw = st.psw
     psw.set(PSW.N, bool(result & 0o200))          # N from the NEW low byte
     psw.set(PSW.Z, (result & BYTE_MASK) == 0)
-    psw.set(PSW.V, False)
+    if cpu.profile.swab_clears_v:
+        psw.set(PSW.V, False)
     psw.set(PSW.C, False)
+    write_op(cpu, dst_spec, ea, result, False)

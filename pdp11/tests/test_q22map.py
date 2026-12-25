@@ -1,8 +1,8 @@
 """
 M6: the 11/94 Q22-CD 22-bit Q-Bus map (spec §5.7/§6) — 16 entries of 256 KB
 blocks at the 0o170400 window, always in use for Q-Bus DMA (dma_host), unlike
-the 11/70 Unibus map which is MMR3-BME-gated. Plus the J-11 I/D convention
-(MMR0 bit 3 DSE) and the DCJ11_STRICT bus-error model (§5.5).
+the 11/70 Unibus map which is MMR3-BME-gated. Plus the DCJ11_STRICT bus-error
+model (§5.5).
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from pdp11.bus.abstract_bus import BusInit
-from pdp11.cpu.mmu import MMR0_DSE, MMR0_MME, MMR3_KDS
+from pdp11.cpu.mmu import MMR0_MME, MMR3_KDS
 from pdp11.memory.map_registers import Q22_MAP_WINDOW_BASE, Q22Map
 from pdp11.tests.cpu_golden import make_machine
 
@@ -53,32 +53,22 @@ def test_q22map_always_applied_to_dma_host():
     assert board.cycles_used == 2                           # one stolen cycle/word
 
 
-def test_j11_dspace_via_mmr0_bit3():
-    """J-11 (11/94): I/D split via MMR0 <3> DSE globally — the spec §5.7
-    convention; the 11/70 uses MMR3 UDS/SDS/KDS instead (§22.4)."""
-    _cpu, board = make_machine("11/94", ram_words=0o200000)
+@pytest.mark.parametrize("machine", ["11/70", "11/94"])
+def test_d_space_is_enabled_by_mmr3(machine):
+    _cpu, board = make_machine(machine, ram_words=0o200000)
     assert board.mmu is not None
-    board.write_word(0o172340, 0)                           # KIPAR0 identity
-    board.write_word(0o172300, 0o077406)                    # KIPDR0 RW
+    for page in (0, 7):
+        for apr in (0o172300, 0o172320):
+            board.write_word(apr + 2 * page, 0o077406)      # KIPDR, KDPDR: read/write
+    board.write_word(0o172356, 0o177600)                    # KIPAR7, KDPAR7: I/O page
+    board.write_word(0o172376, 0o177600)
     board.write_word(0o172360, 0o2000)                      # KDPAR0 -> PA 0o200000
-    board.write_word(0o172320, 0o077406)                    # KDPDR0
-    assert not board.mmu.dspace_enabled(0)                  # DSE clear
-    board.write_word(0o177572, MMR0_MME)                    # MME only: still I space
-    board.write_word(0o1000, 0o777)
-    assert board.ram.read_word(0o1000) == 0o777 and board.ram.read_word(0o201000) == 0
-    board.mmu.mmr0 |= MMR0_DSE                              # set DSE directly
-    board.write_word(0o1000, 0o777)                         # now D space -> PA 0o201000
-    assert board.ram.read_word(0o201000) == 0o777
-    assert board.ram.read_word(0o1000) == 0o777             # previous write stayed in I
-
-
-def test_1170_still_uses_mmr3_not_mmr0_bit3():
-    _cpu, board = make_machine("11/70")
-    assert board.mmu is not None
-    board.mmu.mmr0 = MMR0_MME | MMR0_DSE                   # bit 3 must NOT enable D on 11/70
-    assert not board.mmu.dspace_enabled(0)
-    board.mmu.mmr3 = MMR3_KDS
-    assert board.mmu.dspace_enabled(0)
+    board.write_word(0o177572, MMR0_MME)
+    board.write_word(0o1000, 0o111)                         # still I space
+    board.write_word(0o172516, MMR3_KDS)
+    board.write_word(0o1000, 0o222)                         # now D space
+    assert board.ram.read_word(0o1000) == 0o111
+    assert board.ram.read_word(0o201000) == 0o222
 
 
 def test_dcj11_strict_bus_errors():

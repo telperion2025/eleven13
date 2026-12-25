@@ -1,6 +1,6 @@
 """
 EIS — Extended Instruction Set (spec §3 layout): MUL 0o070rss, DIV 0o071rss,
-ASH 0o072rss, ASHC 0o073rss, XOR 0o074rdd, SOB 0o077rdd, plus FIS 0o075xxx
+ASH 0o072rss, ASHC 0o073rss, XOR 0o074rdd, SOB 0o077rnn, plus FIS 0o075xxx
 on the LSI-11 (KEF11). SXT 0o0067dd rides this group's capability tag.
 
 Format of the 0o07x group: bits 8-6 = destination REGISTER, bits 5-0 =
@@ -22,29 +22,20 @@ pdp11_cpu.c (§22.4; corner behavior is flagged in docs/acceptance-checklist.md)
          result sign (SIMH: "bits shifted out do not equal the sign of the
          result"). Right: arithmetic, C = last bit out, V = 0.
     XOR: dst <- dst XOR R; N Z, V = 0, C unchanged.
-    SOB: R <- R - 1; branch to dst (specifier bits 5-0) if R != 0; N Z from R.
+    SOB: R <- R - 1; if R != 0, PC <- PC - 2*(bits 5-0). Flags unchanged.
 
 M1 implemented only SXT; M4 (11/03 KEF11) implements MUL/DIV/ASH/ASHC/XOR/
-SOB — on the 11/20 (no EIS cap) they are consumed as no-ops by the
-capability gate (§5.4, KD11B_NOOP_HANDLERS). FIS (0o075xxx, KEF11 floating
+SOB — on the 11/20 (no EIS cap) they trap as reserved instructions
+(§5.4). FIS (0o075xxx, KEF11 floating
 set) is implemented below per SIMH pdp11_fp.c fis11(). The capability gate
 always runs before these handlers (§5.4).
 
-FIS decode (SIMH fis11, cross-checked against binutils pdp11-opc.c:
-FADD/FSUB/FMUL/FDIV = 0o075000/0o075010/0o075020/0o075030 | reg):
-    IR<2:0> = reg — a STACK POINTER, not an accumulator number: the source
-    F-float lives at R[reg]..R[reg]+2 and the accumulator F-float at
-    R[reg]+4..R[reg]+6; the result is stored back at R[reg]+4 and R[reg]
-    pops by 4. reg 7 selects instruction space (SIMH isenable). op =
-    IR<4:3>: 0 FADD, 1 FSUB, 2 FMUL, 3 FDIV. IR & 0o000740 (bits 8-5) != 0
-    is reserved: the 11/03 reads R[reg] first (bus side effects), then
-    traps 000010. Arithmetic is 32-bit F via the cpu/fp11.py engine; -0 operands
-    are cleaned to +0; FDIV by zero sets N=V=C=1 and traps 000244 with FEC
-    unchanged; overflow/underflow set V (N too on underflow), set FEC/FEA,
-    and trap 000244 — fis11 forces FPS = IU|IV, i.e. those traps are always
-    enabled. On success N/Z come from the result word, V=C=0. Only the
-    11/03 has the KEF11 (profile.has_fis); on 11/70/94 and the 11/20 0o075xxx
-    traps reserved (§5.4/§5.8).
+FIS (KEV11/KEF11 on the 11/03): FADD 07500r, FSUB 07501r, FMUL 07502r,
+FDIV 07503r. Register r points to two F numbers, the source at (r) and the
+accumulator at 4(r), each with the word holding sign and exponent first. The
+result replaces the accumulator and r advances by 4. N and Z come from the
+result, V and C are 0. Overflow (V=1), underflow (V=N=1) and division by zero
+(V=N=C=1) leave memory and r alone and trap through 244.
 
 References: PDP-11 Processor Handbook (EIS section); LSI-11/KEF11 docs;
 SIMH pdp11_cpu.c case 007 + pdp11_fp.c fis11() (§22.4 cross-check source).
@@ -62,16 +53,9 @@ from pdp11.cpu.core import (
     resolve_operand,
     write_op,
 )
-from pdp11.cpu.fp11 import (
-    FEC_OVFLO,
-    FPS_ER,
-    FPS_IU,
-    FPS_IV,
-    FPS_T,
-    P_F,
-    VECTOR_FPE,
-)
+from pdp11.cpu.fp11 import FEC_UNFLO, FP11, FPS_IU, FPS_IV
 from pdp11.cpu.registers import PSW, Reg
+from pdp11.cpu.trap_requests import TRAP_FPE
 
 
 def _src_signed(cpu: CPU) -> int:
@@ -81,7 +65,7 @@ def _src_signed(cpu: CPU) -> int:
     bus = cpu.bus
     assert bus is not None
     src_spec = cpu.last_op_word & 0o77
-    ea = resolve_operand(st, bus, src_spec, True, False)
+    ea = resolve_operand(st, bus, src_spec)
     raw = read_op(cpu, src_spec, ea, False) & WORD_MASK
     return raw - 0o200000 if raw & SIGN_BIT else raw
 
@@ -111,7 +95,7 @@ def _ash(value: int, bits: int, count: int) -> tuple[int, bool, bool]:
             carry = bool(orig & 1) if count == bits else False
         sign_r = 1 if result & sign else 0
         # V = 1 if any shifted-out bit differs from the result's sign
-        overflow = any(((lost >> i) & 1) != sign_r for i in range(bits))
+        overflow = any(((lost >> i) & 1) != sign_r for i in range(min(count, bits)))
         return result, carry, overflow
     n = -count                                           # right shift (arithmetic)
     if n < bits:
@@ -141,7 +125,7 @@ def instr_MUL(cpu: CPU) -> None:
     psw.set(PSW.N, bool(product & 0x80000000))           # bit 31 of the product
     psw.set(PSW.Z, product == 0)
     psw.set(PSW.V, False)
-    psw.set(PSW.C, not (-0o200000 <= product <= 0o177777))  # fits in 16 signed bits?
+    psw.set(PSW.C, not (-0o100000 <= product <= 0o077777))  # fits in 16 signed bits?
 
 
 @opcode(0o071000, mask=0o177000, caps="EIS", fmt="src")   # DIV
@@ -153,29 +137,27 @@ def instr_DIV(cpu: CPU) -> None:
     psw = st.psw
     r = _dst_reg(cpu)
     divisor = _src_signed(cpu)
-    if r & 1:
-        dividend = st.R[r] - 0o200000 if st.R[r] & SIGN_BIT else st.R[r]
-    else:
-        dividend = (st.R[r] << 16) | st.R[r + 1]
-        if dividend & 0x80000000:
-            dividend -= 0x100000000                     # sign-extend the 32-bit pair
+    dividend = (st.R[r] << 16) | st.R[r | 1]
+    if dividend & 0x80000000:
+        dividend -= 0x100000000                         # sign-extend the 32-bit pair
     if divisor == 0:
         psw.set(PSW.N, False)
-        psw.set(PSW.Z, False)
+        psw.set(PSW.Z, True)
         psw.set(PSW.V, True)                             # divide by zero
         psw.set(PSW.C, True)
         return
-    quotient = dividend // divisor                       # truncation == PDP-11 semantics
+    quotient = abs(dividend) // abs(divisor)            # truncate toward zero
+    if (dividend < 0) != (divisor < 0):
+        quotient = -quotient
     remainder = dividend - quotient * divisor
-    if not (-0o200000 <= quotient <= 0o177777) or (dividend == -0x80000000 and divisor == -1):
-        psw.set(PSW.N, False)                            # overflow: pair unchanged
+    if not -0o100000 <= quotient <= 0o077777:
+        psw.set(PSW.N, quotient < 0)                     # overflow: pair unchanged
         psw.set(PSW.Z, False)
         psw.set(PSW.V, True)
         psw.set(PSW.C, False)
         return
     st.R[r] = quotient & WORD_MASK
-    if not r & 1:
-        st.R[r + 1] = remainder & WORD_MASK
+    st.R[r | 1] = remainder & WORD_MASK
     psw.set(PSW.N, bool(quotient & 0x8000))
     psw.set(PSW.Z, quotient == 0)
     psw.set(PSW.V, False)
@@ -202,25 +184,18 @@ def instr_ASH(cpu: CPU) -> None:
 @opcode(0o073000, mask=0o177000, caps="EIS", fmt="src")   # ASHC
 def instr_ASHC(cpu: CPU) -> None:
     """ASHC src,R: the 32-bit pair (R:R+1, R = high word) shifted by the
-    signed 6-bit count in src. Odd R shifts R alone. Not on the 11/20."""
+    signed 6-bit count in src. With odd R both halves are R itself, so a
+    right shift rotates it. Not on the 11/20."""
     st = cpu.state
     psw = st.psw
     r = _dst_reg(cpu)
     count = _src_signed(cpu) & 0o77
     if count & 0o40:
         count -= 0o100
-    if r & 1:
-        result, carry, overflow = _ash(st.R[r], 16, count)
-        st.R[r] = result
-        psw.set(PSW.N, bool(result & SIGN_BIT))
-        psw.set(PSW.Z, result == 0)
-        psw.set(PSW.V, overflow)
-        psw.set(PSW.C, carry)
-        return
-    pair = (st.R[r] << 16) | st.R[r + 1]
+    pair = (st.R[r] << 16) | st.R[r | 1]
     result, carry, overflow = _ash(pair, 32, count)
     st.R[r] = (result >> 16) & WORD_MASK                 # high word back into R
-    st.R[r + 1] = result & WORD_MASK
+    st.R[r | 1] = result & WORD_MASK                     # odd R: the low word wins
     psw.set(PSW.N, bool(result & 0x80000000))
     psw.set(PSW.Z, result == 0)
     psw.set(PSW.V, overflow)
@@ -230,131 +205,92 @@ def instr_ASHC(cpu: CPU) -> None:
 @opcode(0o074000, mask=0o177000, caps="EIS", fmt="src_dst")  # XOR 0o074rdd
 def instr_XOR(cpu: CPU) -> None:
     """XOR 0o074rdd: dst <- dst XOR R (register bits 8-6).
-    N Z from result, V = 0, C unchanged. No-op on the KD11-B (spec §2)."""
+    N Z from result, V = 0, C unchanged. Not on the 11/20."""
     st = cpu.state
     bus = cpu.bus
     assert bus is not None
     psw = st.psw
     r = _dst_reg(cpu)
     dst_spec = cpu.last_op_word & 0o77
-    ea = resolve_operand(st, bus, dst_spec, False, False)
-    old = read_op(cpu, dst_spec, ea, False)
-    result = (old ^ st.R[r]) & WORD_MASK
-    write_op(cpu, dst_spec, ea, result, False)
+    src = st.R[r]
+    ea = resolve_operand(st, bus, dst_spec)
+    if cpu.profile.late_register_source:
+        src = st.R[r]                                    # after the destination's side effects
+    old = read_op(cpu, dst_spec, ea, False, modify=True)
+    result = (old ^ src) & WORD_MASK
     psw.set(PSW.N, bool(result & SIGN_BIT))
     psw.set(PSW.Z, result == 0)
     psw.set(PSW.V, False)
-
-
-def _fis_exception(cpu: CPU, code: int) -> None:
-    """FIS overflow/underflow: record FEC/FEA/ER and trap through 000244.
-    SIMH fis11 forces FPS = IU|IV (ID clear), so these traps always fire
-    (fpnotrap in pdp11_fp.c); the PSW V/N bits are set by the caller."""
-    fp = cpu.state.fp
-    fp.fec = code
-    fp.fea = cpu.last_instr_addr & WORD_MASK
-    fp.fps |= FPS_ER
-    traps.trap(cpu, VECTOR_FPE, saved_pc=cpu.last_instr_addr)
+    write_op(cpu, dst_spec, ea, result, False)
 
 
 @opcode(0o075000, mask=0o177000, caps="EIS", fmt="src")   # FIS 0o075xxx (LSI-11 KEF11)
 def instr_FIS(cpu: CPU) -> None:
-    """FIS (KEF11) FADD/FSUB/FMUL/FDIV — SIMH pdp11_fp.c fis11: IR<2:0> is a
-    register holding a stack pointer; fsrc = F-float at R[reg], fac =
-    F-float at R[reg]+4; fac <- fac op fsrc stored at R[reg]+4, R[reg] += 4.
-    op = IR<4:3>: 0 FADD, 1 FSUB, 2 FMUL, 3 FDIV. IR & 0o000740 (bits 8-5)
-    != 0 is reserved (000010). R7 reads instruction space. Traps 000244 on
-    FDIV by zero (N=V=C=1) and on overflow/underflow (V, plus N on underflow)."""
+    """FADD, FSUB, FMUL, FDIV (see the module docstring)."""
     st = cpu.state
     bus = cpu.bus
     assert bus is not None
     psw = st.psw
     ir = cpu.last_op_word
     if not cpu.profile.has_fis:
-        traps.reserved_instruction(cpu)     # no KEF11 (11/70/94): 0o075xxx reserved
-        return
-    reg = ir & 0o07
-    fetch = reg == Reg.PC                   # R7: instruction space (SIMH isenable)
-    if ir & 0o000740:                       # IR<8:6> set: not a defined FIS op
-        bus.read_word(st.R[reg] & WORD_MASK, fetch=fetch)  # 11/03 read side effect
         traps.reserved_instruction(cpu)
         return
+    reg = ir & 0o07
+    fetch = reg == Reg.PC
+    base = st.R[reg]
+    if ir & 0o000740:                       # not a defined FIS op; the 11/03 still reads (r)
+        bus.read_word(base, fetch=fetch)
+        traps.reserved_instruction(cpu)
+        return
+    words = [bus.read_word((base + i) & WORD_MASK, fetch=fetch) for i in (0, 2, 4, 6)]
+    source, number = (0 if n >> 55 & 0o777 == 0o400 else n          # -0 counts as 0
+                      for n in (words[0] << 48 | words[1] << 32, words[2] << 48 | words[3] << 32))
     fp = st.fp
     fp.fec = 0
-    fp.fps = FPS_IU | FPS_IV                # SIMH fis11: trap ovf/unf
-    base = st.R[reg] & WORD_MASK
-    fsrc_h = bus.read_word(base, fetch=fetch) \
-        | (bus.read_word((base + 2) & WORD_MASK, fetch=fetch) << 16)
-    fac_h = bus.read_word((base + 4) & WORD_MASK, fetch=fetch) \
-        | (bus.read_word((base + 6) & WORD_MASK, fetch=fetch) << 16)
-    if fsrc_h & 0x80000000 and (fsrc_h >> 23) & 0o377 == 0:
-        fsrc_h = 0                          # clean -0 (SIMH fis11)
-    if fac_h & 0x80000000 and (fac_h >> 23) & 0o377 == 0:
-        fac_h = 0
-    psw.set(PSW.N, False)
-    psw.set(PSW.Z, False)
-    psw.set(PSW.V, False)
-    psw.set(PSW.C, False)
+    fp.fps = FPS_IU | FPS_IV                # overflow and underflow always trap
+    fp.instruction_pc = cpu.last_instr_addr
+    psw.value &= ~0o17
     op = (ir >> 3) & 0o3
-    a = fp._value(fac_h << 32, P_F)
-    b = fp._value(fsrc_h << 32, P_F)
-    if op == 0o3 and b == 0:                # FDIV by zero
-        psw.set(PSW.V, True)
-        psw.set(PSW.N, True)
-        psw.set(PSW.C, True)
-        traps.trap(cpu, VECTOR_FPE, saved_pc=cpu.last_instr_addr)  # FEC stays 0
+    if op == 3 and not source:
+        psw.set(PSW.V | PSW.N | PSW.C, True)
+        traps.trap(cpu, TRAP_FPE)
         return
-    if op == 0o0:
-        result = a + b
-    elif op == 0o1:
-        result = a - b
-    elif op == 0o2:
-        result = a * b
-    else:
-        result = a / b
-    sign, exp, m, status = fp._norm(result, P_F, bool(fp.fps & FPS_T))
-    if status == 0:
-        h = (fp._pack(sign, exp, m, P_F) >> 32) & 0xFFFFFFFF
-        bus.write_word((base + 4) & WORD_MASK, h & WORD_MASK, fetch=fetch)
-        bus.write_word((base + 6) & WORD_MASK, (h >> 16) & WORD_MASK, fetch=fetch)
-        st.R[reg] = (base + 4) & WORD_MASK  # pop stack
-        psw.set(PSW.N, bool(h & 0x80000000))
-        psw.set(PSW.Z, h == 0)
-    elif status == FEC_OVFLO:
+    operation = (FP11.add, FP11.subtract, FP11.multiply, FP11.divide)[op]
+    result, _ = operation(fp, number, source)
+    if fp.fec:
         psw.set(PSW.V, True)
-        _fis_exception(cpu, status)
-    else:                                   # FEC_UNFLO
-        psw.set(PSW.V, True)
-        psw.set(PSW.N, True)
-        _fis_exception(cpu, status)
+        psw.set(PSW.N, fp.fec == FEC_UNFLO)
+        traps.trap(cpu, TRAP_FPE)
+        return
+    bus.write_word((base + 4) & WORD_MASK, result >> 48, fetch=fetch)
+    bus.write_word((base + 6) & WORD_MASK, result >> 32 & WORD_MASK, fetch=fetch)
+    st.R[reg] = (base + 4) & WORD_MASK      # pop the source
+    psw.set(PSW.N, bool(result >> 63))
+    psw.set(PSW.Z, not result >> 32)
 
 
-@opcode(0o077000, mask=0o177000, caps="EIS", fmt="dst")   # SOB 0o077rdd
+@opcode(0o077000, mask=0o177000, caps="EIS", fmt="sob")   # SOB 0o077rnn
 def instr_SOB(cpu: CPU) -> None:
-    """SOB R,addr: R <- R-1; if R != 0, PC <- addr (specifier bits 5-0).
-    N Z from the decremented R. No-op on the 11/20."""
+    """SOB R,addr: R <- R-1; if R != 0, PC <- PC - 2*nn, where nn is the
+    unsigned 6-bit word offset in bits 5-0 (backward only). Condition codes
+    are unaffected. Not on the 11/20."""
     st = cpu.state
-    bus = cpu.bus
-    assert bus is not None
-    psw = st.psw
     r = _dst_reg(cpu)
-    dst_spec = cpu.last_op_word & 0o77
     st.R[r] = (st.R[r] - 1) & WORD_MASK
-    psw.set(PSW.N, bool(st.R[r] & SIGN_BIT))
-    psw.set(PSW.Z, st.R[r] == 0)
     if st.R[r] != 0:
-        ea = resolve_operand(st, bus, dst_spec, False, False)
-        st.R[Reg.PC] = ea & WORD_MASK
+        st.R[Reg.PC] = (st.R[Reg.PC] - 2 * (cpu.last_op_word & 0o77)) & WORD_MASK
 
 
 @opcode(0o006700, mask=0o177700, caps="EIS", fmt="dst")   # SXT 0o0067dd
 def instr_SXT(cpu: CPU) -> None:
-    """SXT dst: dst <- 0o177777 if N else 0 (sign extend). Flags unchanged.
-    Present on the LSI-11; consumed as a no-op on the KD11-B (spec §2)."""
+    """SXT dst: dst <- 0o177777 if N else 0 (sign extend). Z = not N, V = 0,
+    N and C unchanged. Not on the 11/20."""
     dst_spec = cpu.last_op_word & 0o77
     st = cpu.state
     bus = cpu.bus
     assert bus is not None
-    ea = resolve_operand(st, bus, dst_spec, False, False)
+    ea = resolve_operand(st, bus, dst_spec)
     result = WORD_MASK if st.psw.get(PSW.N) else 0   # sign of N into the whole word
+    st.psw.set(PSW.Z, result == 0)
+    st.psw.set(PSW.V, False)
     write_op(cpu, dst_spec, ea, result, False)

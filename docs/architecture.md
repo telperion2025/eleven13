@@ -52,14 +52,11 @@ window** (never absolute addresses), optional `dma_request()` /
   per-nibble buckets (bits 15–12, spec §5.3) with masked-pattern scans —
   a prebuilt table instead of method resolution in the hot path (spec §14).
   Word/byte opcode pairs (bit 15 free) share a bucket keyed on bits 14–12.
-- **Capability gate** (spec §5.4): if the profile lacks a handler's tag, the
-  KD11-B no-op set of spec §2 (MUL/DIV/ASH/ASHC/XOR/SOB/MARK/SXT/MTPS/MFPS/SPL)
-  is consumed as a no-op (operands still resolve, PC advances past the whole
-  instruction, no trap); other missing capabilities (FPU/CIS/MMU-only) trap as
-  reserved through 000010 (spec §5.8). Truly unassigned opcodes always trap
-  000010.
-- **Traps/interrupts** (spec §5.5): `cpu/traps.py` (vector table, push PC/PSW,
-  load new PC/PSW; bus errors pass the faulting instruction address) and
+- **Capability gate** (spec §5.4): an opcode whose tag the profile lacks, and
+  any unassigned opcode, traps through 000010. RT-11 identifies the processor
+  this way.
+- **Traps/interrupts** (spec §5.5): `cpu/traps.py` (vector table, push PSW
+  then PC, load new PC/PSW) and
   `cpu/interrupts.py` (IPL comparison, sampled between instructions; among
   equal levels, bus slot order wins — the daisy chain).
 
@@ -98,42 +95,36 @@ gates, custom TRACE (level 5) the fetch/decode path (spec §18.3).
 
 ## 6. M5: 11/70 MMU, Unibus map, Massbus, FP11 (spec §5.7/§5.8/§6/§7)
 
-- **MMU** (`pdp11/cpu/mmu.py`): 6 APR sets (I/D × kernel/supervisor/user × 8
-  pages) plus MMR0-3 as I/O-page windows (APR blocks at 172200-177660,
-  MMR0-2 at 177572, MMR3 at 172516). `MMU.translate(va, mode, …)` picks the
-  space (fetches always I; data uses D when MMR3's UDS/SDS/KDS bit for the
-  mode is set), checks ACF (0/3/7 no-access, 1/2 read-only, 4-6 RW), the page
-  length field (expand-up/down), sets the A/W bits, and returns
-  `PA = (PAR<<6)|VA<12:0>` masked to 22 bits. Aborts raise `MMUAbort` (a
-  `BusInit` subclass carrying the vector: 000250 with MMR0 TENB, else
-  000004) after recording NR/RO/PL + mode/space/page in MMR0 and the VA in
-  MMR2. With MMR0 MME clear everything is flat. `SystemBoard` routes CPU
-  accesses through `_va_to_pa`; on 22-bit machines the top 8 KB
-  (0o17760000+) is the I/O page with a flat alias at 0o160000-0o200000 for
-  MMU-off boot code.
-- **Unibus map** (`pdp11/memory/map_registers.py`): 32 22-bit entries,
-  window at 0o172400 (4-byte stride: low word, then bits <21:16>), page 31
-  fixed to the I/O page. Applied only on the `dma_host` DMA face and only
-  when MMR3 BME is set; `massbus_host` is direct 22-bit physical
-  (`(BAE<<16)|BA`) because the RH70 does not use the Unibus map.
+- **MMU** (`pdp11/cpu/mmu.py`): 48 page registers (I/D × kernel/supervisor/user
+  × 8 pages) and MMR0-3 as I/O-page windows. `translate` maps one access,
+  keeps the A and W bits, and raises `MMUAbort` (a `BusInit` subclass) when the
+  page forbids it; `CPU.step` then takes the trap through 000250. The module
+  docstring describes the registers. `SystemBoard` routes CPU accesses through
+  it.
+- **Traps** (`pdp11/cpu/trap_requests.py`): instructions and aborts set request
+  bits; `CPU.step` takes the most important one after each instruction.
+- **Control registers** (`pdp11/cpu/control_registers.py`): CPU error, stack
+  limit, program interrupt request, memory size and cache registers at 177740,
+  and the console switches at 177570.
+- **Unibus map** (`pdp11/memory/map_registers.py`): 31 entries at
+  170200-170376, applied to the `dma_host` DMA face while MMR3 <5> is set;
+  `massbus_host` takes 22-bit physical addresses, because the RH70 does not use
+  the Unibus map.
 - **Modes**: `CPUState(banked=profile.has_mmu)` keeps a per-mode SP bank
   (`sps[]`, `switch_mode`); trap/interrupt entry (`traps.enter_vector`)
   fetches the vector from kernel D space, records the previous mode, and
   pushes on the new mode's stack; RTI switches back after the pops. The PSW
   window at 0o177776 drops the mode bits without an MMU (11/20).
-- **FP11** (`pdp11/cpu/fp11.py` + `cpu/instructions/fp11.py`): six 64-bit
-  accumulators (F in the top 32 bits), FPS/FEC/FEA, exact-Fraction
-  arithmetic rounded half-up at store (FPS T truncates), conversions
-  LDCif/STCfi/LDEXP/STEXP, and the full 0o17xxxx decode (fop = IR<11:8>).
-  Exceptions trap through 000244 when enabled; OP/DZRO/UNDFV NOP the
-  operation. FP operand EAs are length-aware (F=4, D=8 bytes) with the
-  mode 6/7 displacement fetched from I space.
-- **RH70/RP** (`pdp11/bus/massbus.py` constants, `pdp11/devices/rh70_rp.py`):
-  register window at 176700 (size 0o54), GO dispatch with the PGE rule,
-  seek via `SystemClock.schedule`, NPR word-at-a-time `tick()` through
-  `massbus_host`, completion interrupt at vector 000254/BR5 (level-based
-  approximation, §22.4), RP06/RP07 geometry (815×19×22, 630×32×43 sectors
-  of 512 B) over raw containers.
+- **FP11** (`pdp11/cpu/fp11.py` + `cpu/instructions/fp11.py`): six
+  accumulators held as 64-bit integers with the first memory word at the top,
+  FPS/FEC/FEA, integer arithmetic with 3 guard bits, and the full 0o17xxxx
+  decode. FIS on the 11/03 shares the arithmetic.
+- **RH70** (`pdp11/bus/massbus.py` constants, `pdp11/devices/rh70.py`):
+  `MassbusController` has the controller registers, moves data a word at a time
+  in `tick()` through `massbus_host`, and interrupts at BR5. Its subclasses add
+  the drives: `RH70` in `rh70_rp.py` has up to 8 disks (`RPDrive`), whose type
+  follows from the size of the image and whose seeks overlap; `TU45` in
+  `rh70_tu.py` has a TM02 formatter with up to 8 magtapes.
 
 ## 7. Module map
 

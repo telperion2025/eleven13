@@ -26,20 +26,16 @@ References: PDP-11 Unibus Specification (DEC); PDP-11 Peripherals Handbook (§21
 
 from __future__ import annotations
 
-from pdp11.bus.abstract_bus import BusDevice
-
-# Unibus BR levels are 4-7 (IPL bits 7-5 of the PSW) — §5.5.
-BR_MIN = 4
-BR_MAX = 7
+from pdp11.bus.abstract_bus import BusDevice, InterruptArbiter
 
 
-class Unibus:
+class Unibus(InterruptArbiter):
     """Unibus arbitration state: the ordered device list (backplane slots)
     plus the grant logic. Memory/register routing itself lives in the board
     and memory/io_page (§6.2); this class owns ONLY who gets the bus."""
 
     def __init__(self, physical_bits: int = 18) -> None:
-        self.devices: list[BusDevice] = []       # slot order = daisy-chain order
+        super().__init__()
         self.addr_mask: int = (1 << physical_bits) - 1   # 0o777777 at 18 bits
 
     def attach(self, device: BusDevice) -> None:
@@ -54,23 +50,6 @@ class Unibus:
             if dev.dma_request():
                 return dev
         return None
-
-    def grant_interrupt(self) -> tuple[int, int] | None:
-        """BR/BG grant: highest pending BR level wins; ties go to the lowest
-        slot index. Returns (vector, ipl) or None."""
-        best: tuple[int, int] | None = None
-        best_ipl = -1
-        for dev in self.devices:                 # slot order = chain order
-            req = dev.interrupt_pending()
-            if req is None:
-                continue
-            vector, ipl = req
-            if not BR_MIN <= ipl <= BR_MAX:
-                continue                         # BR levels are 4-7; ignore others
-            if ipl > best_ipl:                   # strictly greater: first max wins
-                best = (vector, ipl)
-                best_ipl = ipl
-        return best
 
     def arbitrate(self) -> tuple[str, BusDevice] | tuple[str, tuple[int, int]] | None:
         """One arbitration pass: NPR outranks BR (§6.1).

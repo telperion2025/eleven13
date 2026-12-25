@@ -12,6 +12,7 @@ Capability tags (instruction availability, §5.3 of the spec):
     CIS   — commercial instruction set (string ops)
     FPU   — FP11/Floating-point instructions
     MMU   — supervisor/MMU-dependent instructions
+    MPS   — MTPS/MFPS byte access to the PSW (11/03 and 11/94)
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ class CpuCap(Enum):
     CIS = auto()    # LOCC/SKPC/MOVC-style string instructions
     FPU = auto()    # FP11/FPJ floating-point set
     MMU = auto()    # supervisor/MMU-dependent instructions
+    MPS = auto()    # MTPS/MFPS (LSI-11 and J-11; the 11/70 lacks them)
 
 
 class BusType(Enum):
@@ -51,6 +53,13 @@ class BusErrorModel(Enum):
     DCJ11_STRICT = auto()     # 11/94 (J-11 micro-trap format)
 
 
+class StackLimit(Enum):
+    """What the CPU checks when the kernel stack grows down (cpu/traps.py)."""
+    NONE = auto()       # 11/03
+    FIXED = auto()      # 11/20, 11/94: trap below 400
+    REGISTER = auto()   # 11/70: stack limit register, with a red zone
+
+
 @dataclass(frozen=True)
 class MachineProfile:
     """Immutable description of one emulated machine. Selected at launch."""
@@ -68,6 +77,16 @@ class MachineProfile:
     power_on_pc: int                         # octal PC at power-on (§13)
     iopage_base: int                         # octal start of the I/O page window
     default_devices: tuple[str, ...] = field(default_factory=tuple)  # module names to attach
+    late_register_source: bool = False        # source register read after dest side effects
+    psw_mask: int = 0o377                      # implemented PSW bits
+    stack_limit: StackLimit = StackLimit.NONE
+    has_rtt: bool = True                       # RTT fitted, and RTI traces immediately
+    has_switch_register: bool = False          # console switches/display at 177570
+    psw_write_sets_t: bool = False             # writing 177776 can change the T bit
+    jump_uses_incremented: bool = False        # JMP/JSR (R)+ go to R after the increment
+    swab_clears_v: bool = True
+    register_jump_vector: int = 0o10           # trap for JMP/JSR to a register
+    cpu_type: int | None = None                # MFPT result; None: MFPT is reserved
 
     def has(self, cap: CpuCap) -> bool:
         """True if this machine was configured with the given capability."""
@@ -76,22 +95,26 @@ class MachineProfile:
 
 PROFILES: dict[str, MachineProfile] = {
     # --- PDP-11/20: the original, non-microcoded machine -----------------
-    # No EIS/CIS/FPU/MMU: the KD11-B consumes those opcodes as no-ops when
-    # fitted without options (spec §5.4). Flat 16-bit addressing, no MMU.
+    # No EIS/CIS/FPU/MMU: those opcodes trap as reserved through 000010.
+    # Flat 16-bit addressing, no MMU.
     "11/20": MachineProfile(
         key="11/20", cpu_name="KD11-B",
         caps=frozenset({CpuCap.BASE}),
         bus=BusType.UNIBUS, has_mmu=False, has_fpu=False, has_fis=False,
-        physical_bits=16, max_ram_words=0o20000,          # 56 KB usable after I/O page
+        physical_bits=16, max_ram_words=0o70000,          # 56 KB below the I/O page
         bus_error_model=BusErrorModel.UNIBUS_TIMEOUT,
         power_on_pc=0o000000,                              # no ROM: console-switch load (§13)
         iopage_base=0o177600,
         default_devices=("dl11_console", "kw11l", "pc11"),
+        late_register_source=True,
+        stack_limit=StackLimit.FIXED, has_rtt=False, has_switch_register=True,
+        psw_write_sets_t=True, jump_uses_incremented=True, swab_clears_v=False,
+        register_jump_vector=0o4,
     ),
     # --- PDP-11/03 (LSI-11): Q-Bus, microcoded; EIS only with the KEF11 --
     "11/03": MachineProfile(
         key="11/03", cpu_name="KD11-F (LSI-11)",
-        caps=frozenset({CpuCap.BASE, CpuCap.EIS}),        # KEF11 assumed fitted
+        caps=frozenset({CpuCap.BASE, CpuCap.EIS, CpuCap.MPS}),        # KEF11 assumed fitted
         bus=BusType.QBUS, has_mmu=False, has_fpu=False, has_fis=True,
         physical_bits=18, max_ram_words=0o100000,         # 64 KB
         bus_error_model=BusErrorModel.LSI11_TOLERANT,
@@ -99,6 +122,7 @@ PROFILES: dict[str, MachineProfile] = {
         iopage_base=0o177600,
         # M4 adds "dz11" (§7 P1 for 03/70/94; §12 M4) — see docs/acceptance-checklist.md
         default_devices=("dl11_console", "kw11l", "dz11", "rx11", "rk11_rk05"),
+        register_jump_vector=0o4,
     ),
     # --- PDP-11/70: Unibus + Massbus, 22-bit, 3-mode MMU, FP11 -----------
     "11/70": MachineProfile(
@@ -110,16 +134,20 @@ PROFILES: dict[str, MachineProfile] = {
         power_on_pc=0o173000,                             # M9312 boot ROM (§13)
         iopage_base=0o177600,
         default_devices=("dl11_console", "kw11l", "rh70_rp", "tm11"),
+        psw_mask=0o174377, stack_limit=StackLimit.REGISTER, has_switch_register=True,
     ),
     # --- PDP-11/94 (DCJ-11): fastest PDP-11; everything on-chip ---------
     "11/94": MachineProfile(
         key="11/94", cpu_name="DCJ-11 (J-11)",
-        caps=frozenset({CpuCap.BASE, CpuCap.EIS, CpuCap.CIS, CpuCap.FPU, CpuCap.MMU}),
+        caps=frozenset({CpuCap.BASE, CpuCap.EIS, CpuCap.CIS, CpuCap.FPU, CpuCap.MMU,
+                        CpuCap.MPS}),
         bus=BusType.QBUS, has_mmu=True, has_fpu=True, has_fis=False,
         physical_bits=22, max_ram_words=0o10000000,       # 4 MB; async Q22-CD mapping (M5 fix)
         bus_error_model=BusErrorModel.DCJ11_STRICT,
         power_on_pc=0o173000,
         iopage_base=0o177600,
         default_devices=("dl11_console", "kw11l", "rk11_rk05", "tqk11"),
+        late_register_source=True,
+        psw_mask=0o174777, stack_limit=StackLimit.FIXED, cpu_type=5,
     ),
 }

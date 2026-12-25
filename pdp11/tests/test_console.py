@@ -9,6 +9,8 @@ the BR5/vector-220 completion interrupt (§7/§11.3).
 
 from __future__ import annotations
 
+import pytest
+
 from pdp11.board import SystemBoard
 from pdp11.control.front_panel import ODT, FrontPanel
 from pdp11.control.rom_loader import BOOT_BASE, builtin_bootstrap, load_prom
@@ -178,12 +180,12 @@ def test_rk05_boot_block_end_to_end(tmp_path):
         0o1000: [0o012737, 0o177400, 0o177406],  # MOV #-256,@#RKWC   (RKWC=177400)
         0o1006: [0o012737, 0o004000, 0o177410],  # MOV #0o4000,@#RKBA (buffer)
         0o1014: [0o005037, 0o177412],            # CLR @#RKDA         (cyl0 surf0 sect0)
-        0o1020: [0o012737, 0o000111, 0o177404],  # MOV #READ|IE|GO,@#RKCS
-        0o1026: [0o032737, 0o000200, 0o177404],  # poll: BIT #DONE,@#RKCS (src mode 2, dst mode 3)
-        0o1034: [0o001774],                      # BEQ 0o1026 (disp -4 words)
-        0o1036: [0o000000],                      # HALT
+        0o1020: [0o012737, 0o000105, 0o177404],  # MOV #READ|IE|GO,@#RKCS
+        0o1026: [0o005737, 0o002000],            # poll: TST @#0o2000 (the handler's flag)
+        0o1032: [0o001775],                      # BEQ 0o1026 (disp -3 words)
+        0o1034: [0o000000],                      # HALT
         0o1100: [0o012737, 0o000001, 0o002000],  # handler: MOV #1,@#0o2000 (flag)
-        0o1106: [0o012737, 0o000010, 0o177404],  # MOV #READ,@#RKCS (clear IE)
+        0o1106: [0o012737, 0o000004, 0o177404],  # MOV #READ,@#RKCS (clear IE)
         0o1114: [0o000002],                      # RTI
         0o0220: [0o001100],                      # vector 220 -> handler 0o1100
         0o0222: [0o000240],                      #   new PSW: IPL 5
@@ -301,13 +303,89 @@ def test_assemble_1170_devices():
 def test_assemble_1170_rp06_disk(tmp_path):
     """--disk with an RP06-sized container attaches an RP06 drive to the RH70
     at 176700 (§16 dispatch)."""
-    from pdp11.disk_images.container import RP06_CYLINDERS, open_rp06
+    from pdp11.disk_images.container import open_rp
     img = str(tmp_path / "rp06.dsk")
-    open_rp06(img).flush()
+    open_rp(img).flush()
     args = build_arg_parser().parse_args(["--machine", "11/70", "--disk", img])
     board = assemble(args, ConsoleTerminal(FakeBackend()))
     rh = next(d for d in board.devices if d.name == "RH70")
-    assert rh.drive.cylinders == RP06_CYLINDERS      # type: ignore[attr-defined]
+    assert rh.drives[0].kind == "RP06"     # type: ignore[attr-defined]
+
+
+def test_images_of_one_kind_become_drives_0_and_1(tmp_path):
+    """Repeating an option adds a drive to the same controller."""
+    from pdp11.disk_images.container import open_rl, open_rp, open_rx01
+    kinds = {"--rp": open_rp, "--rl": open_rl, "--disk": open_rx01}
+    argv = ["--machine", "11/70"]
+    for option, open_image in kinds.items():
+        for n in range(2):
+            path = str(tmp_path / f"{option.strip('-')}{n}.img")
+            open_image(path).flush()
+            argv += [option, path]
+    board = assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
+    devices = {d.name: d for d in board.devices}
+    assert sum(d.loaded for d in devices["RH70"].drives) == 2       # type: ignore[attr-defined]
+    assert sum(d.loaded for d in devices["RL11"].drives) == 2       # type: ignore[attr-defined]
+    assert all(devices["RX11"].images)                              # type: ignore[attr-defined]
+
+
+def test_console_switches():
+    args = build_arg_parser().parse_args(["--machine", "11/70", "--switches", "173030"])
+    assert assemble(args, ConsoleTerminal(FakeBackend())).read_word(0o177570) == 0o173030
+    args = build_arg_parser().parse_args(["--machine", "11/03", "--switches", "1"])
+    with pytest.raises(ValueError, match="no console switches"):
+        assemble(args, ConsoleTerminal(FakeBackend()))
+
+
+def test_tm11_and_tu45_exclude_each_other(tmp_path):
+    from pdp11.disk_images.container import TapImage
+    paths = [str(tmp_path / name) for name in ("a.tap", "b.tap")]
+    for path in paths:
+        TapImage(path)
+    argv = ["--machine", "11/70", "--tu", paths[0]]
+    board = assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
+    names = [d.name for d in board.devices]
+    assert "TU45" in names and "TM11" not in names
+    with pytest.raises(ValueError, match="same interrupt vector"):
+        assemble(build_arg_parser().parse_args([*argv, "--tape", paths[1]]),
+                 ConsoleTerminal(FakeBackend()))
+
+
+def test_a_third_floppy_is_refused(tmp_path):
+    from pdp11.disk_images.container import open_rx01
+    argv = ["--machine", "11/03"]
+    for n in range(3):
+        path = str(tmp_path / f"{n}.rx01")
+        open_rx01(path).flush()
+        argv += ["--disk", path]
+    with pytest.raises(ValueError, match="at most 2 RX01"):
+        assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
+
+
+@pytest.mark.parametrize(("option", "device", "csr"),
+                         [("--tape", "mt", 0o172522), ("--tu", "mm", 0o172440)])
+def test_boot_from_tape(tmp_path, option, device, csr):
+    """--boot loads the second record of a tape: the first is its label."""
+    from pdp11.disk_images.container import frame_tap
+    path = tmp_path / "boot.tap"
+    path.write_bytes(frame_tap([b"LABEL!", bytes.fromhex("a0000000")]))    # NOP; HALT
+    args = build_arg_parser().parse_args(
+        ["--machine", "11/70", option, str(path), "--boot", device])
+    board = assemble(args, ConsoleTerminal(FakeBackend()))
+    assert board.ram.read_word(0) == 0o000240
+    assert board.cpu.state.R[Reg.R1] == csr
+
+
+@pytest.mark.parametrize("tape", [None, [b"LABEL!", None]])
+def test_boot_from_tape_needs_a_boot_block(tmp_path, tape):
+    from pdp11.disk_images.container import frame_tap
+    argv = ["--machine", "11/70", "--boot", "mt"]
+    if tape is not None:
+        path = tmp_path / "empty.tap"
+        path.write_bytes(frame_tap(tape))
+        argv += ["--tape", str(path)]
+    with pytest.raises(ValueError, match="--boot mt"):
+        assemble(build_arg_parser().parse_args(argv), ConsoleTerminal(FakeBackend()))
 
 
 def test_1170_builtin_bootstrap_and_caret_odt():
@@ -381,27 +459,23 @@ def test_1194_builtin_bootstrap_and_caret_odt():
 
 
 def test_1194_fpj_instructions():
-    """The J-11 FPJ is FP11-compatible at the ISA level (§5.8): LDF/ADDF/STF
-    through the 0o17xxxx group work on the 11/94 (FPU cap on-chip)."""
-    from fractions import Fraction
-
-    from pdp11.cpu.fp11 import P_F
-    from pdp11.tests.cpu_golden import make_machine, step_n
-    # SETF ; LDF AC0,@#2000 ; ADDF AC0,@#2004 ; STF AC0,@#2010 ; HALT
+    """The J-11's floating point is FP11-compatible (§5.8)."""
+    from pdp11.tests.cpu_golden import fp_value, make_machine, step_n
+    # SETF ; LDF @#2000,AC0 ; ADDF @#2004,AC0 ; STF AC0,@#2010 ; HALT
     cpu, board = make_machine(
         "11/94",
         program=[0o170001, 0o172437, 0o2000, 0o172037, 0o2004, 0o174037, 0o2010, 0o000000],
         pc=0o100)
-    board.ram.write_word(0o2002, 0o040000)                 # 1.0F
-    board.ram.write_word(0o2006, 0o040200)                 # 2.0F
+    board.ram.write_word(0o2000, 0o040200)                 # 1.0
+    board.ram.write_word(0o2004, 0o040400)                 # 2.0
     step_n(cpu, 5)
     assert cpu.state.halted
-    assert cpu.state.fp._value(cpu.state.fp.ac[0], P_F) == Fraction(3)
-    assert board.ram.read_word(0o2012) == 0o40300          # 3.0F high word
+    assert fp_value(cpu.state.fp.ac[0]) == 3
+    assert board.ram.read_word(0o2010) == 0o40500          # 3.0
 
 
 def test_1194_mmu_on_program_path():
-    """11/94 with the MMU on (J-11: MMR0 MME|DSE) — a store through the
+    """11/94 with the MMU and kernel D space on (MMR3 <2>) — a store through the
     kernel D-space APRs lands at the KDPAR physical page."""
     from pdp11.tests.cpu_golden import make_machine, step_n
     program: list[int] = []
@@ -419,11 +493,12 @@ def test_1194_mmu_on_program_path():
     mov_abs(0o077406, 0o172316)                      # KIPDR7
     mov_abs(0o177600, 0o172376)                      # KDPAR7
     mov_abs(0o077406, 0o172336)                      # KDPDR7
-    mov_abs(0o011, 0o177572)                         # MMR0: MME | DSE (bit 3)
+    mov_abs(0o004, 0o172516)                         # MMR3: kernel D space
+    mov_abs(0o001, 0o177572)                         # MMR0: MMU on
     mov_abs(0o1234, 0o040000)                        # store through D-space map
     program.append(0o000000)                         # HALT
     cpu, board = make_machine("11/94", ram_words=0o200000, program=program, pc=0o100)
-    step_n(cpu, 15)
+    step_n(cpu, 16)
     assert cpu.state.halted
     assert board.mmu is not None and board.mmu.enabled
     assert board.ram.read_word(0o200000) == 0o1234
@@ -522,7 +597,7 @@ def test_save_restore_powerflag_maxspeed_cli(tmp_path):
     assert rc == 0 and snap.exists()
     wrapper = json.loads(snap.read_text(encoding="utf-8"))
     assert wrapper["format"] == "eleven13-snapshot" and wrapper["profile"] == "11/20"
-    assert wrapper["version"] == 1 and isinstance(wrapper["core"], str)
+    assert wrapper["version"] == 2 and isinstance(wrapper["core"], str)
     rc = main(["--machine", "11/20", "--restore", str(snap)], backend=FakeBackend(b"Q\n"))
     assert rc == 0
     # restoring a snapshot into a different profile is user-facing misuse (§18.3)

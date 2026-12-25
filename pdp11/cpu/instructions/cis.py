@@ -91,6 +91,8 @@ def _read_dstr(bus: Any, dsc: int, addr: int) -> tuple[int, int]:
     (sign, value); sign 1 = negative. All 8 CIS data types (SIMH ReadDstr)."""
     typ = (dsc >> 12) & 7
     n = dsc & 0o37                           # digit count
+    if n == 0 and typ in (XZ, UZ, TO, LO):   # an empty string is zero
+        return 0, 0
     if typ in (XP, UP):                      # packed: digit nibbles 0..n-1, sign nibble n
         nbytes = n // 2 + 1
         raw = [bus.read_byte((addr + i) & WORD_MASK) for i in range(nbytes)]

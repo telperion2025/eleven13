@@ -3,7 +3,7 @@ KW11-L line-frequency clock (spec §7, P0, ALL four machines — RT-11/RSTS
 depend on it, §5.6).
 
 Register (octal): LKS 177546 — bit 7 = DONE, bit 6 = IE; reading LKS
-clears DONE. Interrupts at vector 000104 on BR6.
+clears DONE. Interrupts at vector 000100 on BR6.
 
 Deterministic timing (§5.6): the clock schedules itself every 16_667 bus
 cycles (60 Hz at the 150 ns quantum) via SystemClock.schedule — never a
@@ -23,7 +23,7 @@ from pdp11.system_clock import SystemClock
 LKS = 0o177546        # line clock status register
 DONE = 0o000200       # bit 7
 IE = 0o000100         # bit 6
-VECTOR = 0o000104     # KW11-L interrupt vector
+VECTOR = 0o000100     # KW11-L interrupt vector
 BR_LEVEL = 6          # BR6
 TICK_CYCLES = 16667   # 60 Hz at 150 ns/bus-cycle (§5.6)
 
@@ -48,35 +48,34 @@ class KW11L(BusDevice):
         """Bus init: DONE clear, IE clear; start the 60 Hz tick schedule."""
         self.done = False
         self.ie = False
+        self._clock.cancel_owned_by(self)
         self._clock.schedule(TICK_CYCLES, self._tick)
 
     def _tick(self) -> None:
         """One line-frequency tick: set DONE; reschedule (§5.6)."""
         self.ticks += 1
         self.done = True
+        self.rearm_interrupt(VECTOR)          # every tick interrupts, DONE seen or not
         _log.debug("KW11-L tick #%d", self.ticks)
         self._clock.schedule(TICK_CYCLES, self._tick)
 
     # -- register window ------------------------------------------------------
     def read_word(self, offset: int) -> int:
-        word = (DONE if self.done else 0) | (IE if self.ie else 0)
-        if offset == 0:
-            self.done = False                 # reading LKS clears DONE
-        return word & 0o177777
+        return (DONE if self.done else 0) | (IE if self.ie else 0)
 
     def write_word(self, offset: int, value: int) -> None:
         if offset == 0:
-            self.ie = bool(value & IE)        # only IE is writable
+            self.ie = bool(value & IE)
+            if not value & DONE:              # DONE is cleared by writing 0 to it
+                self.done = False
 
     def read_byte(self, offset: int) -> int:
-        word = (DONE if self.done else 0) | (IE if self.ie else 0)
-        if offset == 0:
-            self.done = False
+        word = self.read_word(0)
         return word & 0o377 if offset % 2 == 0 else (word >> 8) & 0o377
 
     def write_byte(self, offset: int, value: int) -> None:
         if offset % 2 == 0:
-            self.ie = bool(value & IE)
+            self.write_word(0, value)
 
     def interrupt_pending(self) -> tuple[int, int] | None:
         if self.done and self.ie:

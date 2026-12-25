@@ -38,6 +38,7 @@ import logging
 from typing import Any
 
 from pdp11.bus.abstract_bus import BusDevice, BusInit, DMAHost
+from pdp11.cpu.trap_requests import CPUERR_IO_TIMEOUT
 from pdp11.system_clock import SystemClock
 
 _log = logging.getLogger(__name__)
@@ -175,7 +176,8 @@ class VT11(BusDevice):
         if reg == YPR:
             return ((self._char_buf & 0o77) << 10) | ((self._y >> 2) & 0o1777)
         raise BusInit(f"VT11: VS60-only register at octal {oct(self.base + reg)} "
-                      "does not respond on a VT11 (NXM)")
+                      "does not respond on a VT11 (NXM)",
+                      cpu_error=CPUERR_IO_TIMEOUT)
 
     def write_word(self, offset: int, value: int) -> None:
         reg = offset & 0o177776
@@ -204,7 +206,8 @@ class VT11(BusDevice):
             self._y = ((v & 0o1777) << 2) & COORD_MASK
             return
         raise BusInit(f"VT11: VS60-only register at octal {oct(self.base + reg)} "
-                      "does not respond on a VT11 (NXM)")
+                      "does not respond on a VT11 (NXM)",
+                      cpu_error=CPUERR_IO_TIMEOUT)
 
     def _mpr_bits(self) -> int:
         v = (self._mode & 0xF) << 11
@@ -331,6 +334,9 @@ class VT11(BusDevice):
         if self._int_pending:
             return (VECTOR_BASE, BR_LEVEL)
         return None
+
+    def interrupt_acknowledged(self, vector: int) -> None:
+        self._int_pending = False             # one interrupt per event
 
     # -- snapshot contract (§15) ------------------------------------------------------
     def serialize(self) -> dict[str, Any]:

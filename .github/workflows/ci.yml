@@ -4,7 +4,8 @@
 #                pdp11/tests/test_determinism.py) + ruff + mypy --strict
 #   coverage   — pytest-cov per-package line-coverage gates (§18.2: cpu/ and
 #                bus/ >= 90%, devices/ >= 70%); pytest-cov joined the dev
-#                extras in M8, the milestone §18.1 allowed it from.
+#                extras in M8, the milestone §18.1 allowed it from. The RT-11
+#                boots (marked slow) run in the gates job only.
 name: CI
 
 on:
@@ -24,6 +25,8 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           enable-cache: true
+      - name: Install SIMH (reference for test_simh_compare.py)
+        run: sudo apt-get update && sudo apt-get install -y simh
       - name: Quality gates (make check = test + lint + type)
         run: make check
   coverage:
@@ -40,6 +43,6 @@ jobs:
         run: uv sync --extra dev
       - name: Coverage gates (spec §18.2 per-package line coverage)
         run: |
-          uv run pytest -q --cov=pdp11.cpu --cov-fail-under=90
-          uv run pytest -q --cov=pdp11.bus --cov-fail-under=90
-          uv run pytest -q --cov=pdp11.devices --cov-fail-under=70
+          uv run pytest -q -m 'not slow' --cov=pdp11.cpu --cov-fail-under=90
+          uv run pytest -q -m 'not slow' --cov=pdp11.bus --cov-fail-under=90
+          uv run pytest -q -m 'not slow' --cov=pdp11.devices --cov-fail-under=70

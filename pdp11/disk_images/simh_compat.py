@@ -32,7 +32,7 @@ def tap_to_raw(data: bytes) -> bytes:
 
 
 def raw_to_tap(payload: bytes) -> bytes:
-    """Frame a raw byte stream as a one-record .tap image (with EOF mark)."""
+    """Frame a raw byte stream as a one-record .tap image."""
     return frame_tap([payload]) if payload else frame_tap([])
 
 

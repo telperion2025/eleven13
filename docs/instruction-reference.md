@@ -6,18 +6,22 @@ M5 adds the **MMU-only** instructions and the **FP11** group on the
 (instruction set reference; timing table for the `COSTS` entries in
 `cpu/core.py`). All values octal (spec §10.1).
 
-Not on the 11/20 (spec §2): MUL, DIV, ASH, ASHC, XOR, SOB, MARK, SXT,
-MTPS/MFPS, SPL — these opcodes are **consumed as no-ops** on the 11/20
-(capability gate, spec §5.4); on MMU machines (11/70/94) MARK/MTPS/MFPS/SPL
-are real (see §"MMU-only" below). FP11 (0o17xxxx) and CIS trap as reserved on
-machines without the FPU/CIS (spec §5.8).
+Opcodes a machine does not implement trap through 000010 (spec §5.4):
+
+| Instructions | Machines that have them |
+|---|---|
+| MUL, DIV, ASH, ASHC, XOR, SOB, SXT, MARK, RTT | 11/03, 11/70, 11/94 |
+| MTPS, MFPS | 11/03, 11/94 |
+| SPL, MFPI/MTPI/MFPD/MTPD | 11/70, 11/94 |
+| FP11 (0o17xxxx) | 11/70, 11/94 |
+| CIS | 11/94 |
 
 ## Double-operand (bits 15-12 opcode; byte form = bit 15 set)
 
 | Octal | Mnemonic | Operation | Flags |
 |---|---|---|---|
-| 01ssdd / 11ssdd | MOV / MOVB | dst ← src | N,Z; V=0 |
-| 02ssdd / 12ssdd | CMP / CMPB | flags as dst−src, no write | N,Z,V,C |
+| 01ssdd / 11ssdd | MOV / MOVB | dst ← src (MOVB to a register sign-extends) | N,Z; V=0 |
+| 02ssdd / 12ssdd | CMP / CMPB | flags as src−dst, no write | N,Z,V,C |
 | 03ssdd / 13ssdd | BIT / BITB | flags as dst AND src | N,Z; V=0 |
 | 04ssdd / 14ssdd | BIC / BICB | dst ← dst AND NOT src | N,Z; V=0 |
 | 05ssdd / 15ssdd | BIS / BISB | dst ← dst OR src | N,Z; V=0 |
@@ -71,7 +75,7 @@ machines without the FPU/CIS (spec §5.8).
 |---|---|---|
 | 000000 | HALT | park CPU; ODT owns the machine (M2+) |
 | 000001 | WAIT | park until an interrupt outranks the PSW IPL |
-| 000002 / 000006 | RTI / RTT | PSW ← (SP)+; PC ← (SP)+ |
+| 000002 / 000006 | RTI / RTT | PC ← (SP)+; PSW ← (SP)+ |
 | 000003 | BPT | trap through 000014 (shared with T-bit) |
 | 000004 | IOT | trap through 000020 |
 | 000005 | RESET | bus init: reset all devices |
@@ -79,31 +83,32 @@ machines without the FPU/CIS (spec §5.8).
 | 000241–000257 | CLC/CLV/CLZ/CLN/CCC | clear C/V/Z/N/all (bits 3-0 select) |
 | 000261–000277 | SEC/SEV/SEZ/SEN/SCC | set C/V/Z/N/all |
 
-## MMU-only instructions (11/70, 11/94 — no-ops on the 11/20, spec §5.4/§5.7)
+## Processor status and previous-space instructions (spec §5.4/§5.7)
 
 | Octal | Mnemonic | Operation |
 |---|---|---|
 | 00023m | SPL m | PSW<7:5> (IPL) ← m |
 | 0064nn | MARK nn | SP ← PC+2·nn; PC ← R5; R5 ← (SP)+ |
-| 1064dd | MTPS dd | PSW<7:0> ← src byte (IPL/T/CC only) |
+| 1064ss | MTPS ss | PSW<7:0> ← src byte (never changes T) |
 | 1067dd | MFPS dd | dst byte ← PSW<7:0> |
-| 0065dd | MFPI dd | dst ← previous mode's **I** space at dd |
-| 0066dd | MTPI dd | previous mode's **I** space at dd ← src |
-| 1065dd | MTPD dd | previous mode's **D** space at dd ← src |
-| 1066dd | MFPD dd | dst ← previous mode's **D** space at dd |
+| 0065ss | MFPI ss | push the word at ss in the previous mode's **I** space |
+| 0066dd | MTPI dd | pop a word into dd in the previous mode's **I** space |
+| 1065ss | MFPD ss | push the word at ss in the previous mode's **D** space |
+| 1066dd | MTPD dd | pop a word into dd in the previous mode's **D** space |
 
 On MMU machines, trap/interrupt vectors are fetched from **kernel D space**,
 the previous-mode field records the old mode, and R6 is banked per mode
-(`switch_mode`); RTI switches mode after popping PSW and PC.
+(`switch_mode`); RTI pops PC, then PSW, then switches mode.
 
 ## FP11 floating-point group (0o17xxxx, 11/70/94 with FP11; reserved 000010 elsewhere)
 
 Decode: fop = IR<11:8>, accumulator ac = IR<7:6>, operand spec = IR<5:0>.
 F (FPS D=0) is 32-bit, D (FPS D=1) is 64-bit; both use an 8-bit excess-128
-exponent. FP operand specifiers are length-aware (F=4 bytes, D=8; PC
-immediates advance PC by one word); mode 6/7 displacements are fetched from
-I space. Exceptions trap through **000244** when the FPS IE bit for the
-exception is set and ID is clear; FEC/FEA record code/address (STST).
+exponent. In memory the word with the sign and exponent comes first. An
+autoincrement moves the register by 4 (F) or 8 (D) bytes; an immediate operand is
+one word. Exceptions set FEC and FEA (read with STST) and trap through **000244**
+unless FPS ID is set. Undefined variable, underflow, overflow and conversion
+errors count only while their own FPS enable bit is set.
 
 | Octal | Mnemonic | Operation |
 |---|---|---|
@@ -153,7 +158,7 @@ CVTPL/CVTLN/CVTLP) over all 8 decimal data types, register and inline
 | 000030 | EMT |
 | 000034 | TRAP |
 | 000244 | floating-point exception (FP11, M5) |
-| 000250 | MMU abort with MMR0 TENB set (M5; else 000004) |
+| 000250 | memory management abort or trap |
 
 ## Address modes (spec §5.2; all covered by golden tests)
 
