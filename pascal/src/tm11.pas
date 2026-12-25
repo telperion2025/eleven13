@@ -24,7 +24,7 @@ const
   TM11_BASE = &172520;
 
   RECORD_CYCLES = 1024;                { until a record comes up }
-  REWIND_CYCLES = 2000000;
+  REWIND_CYCLES = &7464100;         { about 2 seconds }
 
 type
   { The order is that of the snapshots. }

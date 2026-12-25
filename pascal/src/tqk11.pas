@@ -147,6 +147,12 @@ const
   CONNECTION_TMSCP = 1;
   CONNECTION_DUP   = 2;
 
+  { The host starts with one credit and pays one for each command. A response gives it
+    back; the response to the first command of a driver, SET CONTROLLER, gives more, so
+    that several commands can be under way. }
+  CREDIT         = 1;
+  FIRST_CREDITS  = 14;
+
   OP_ABORT       = 1;
   OP_COMMAND_STATUS = 2;
   OP_UNIT_STATUS = 3;
@@ -170,6 +176,7 @@ const
   WriteCommands = [OP_WRITE, OP_WRITE_MARK, OP_ERASE_GAP, OP_ERASE];
 
   MD_REWIND  = 2;
+  MD_OBJECTS = 4;                 { the first count is of records and marks alike }
   MD_REVERSE = 8;
 
   EF_END_OF_TAPE = $08;
@@ -181,6 +188,7 @@ const
   ST_PROTECTED   = 6 + 256 shl 5;
   ST_COMPARE     = 7;
   ST_NO_MEMORY   = 9 + 3 shl 5;
+  ST_AT_START    = 13;
   ST_TAPE_MARK   = 14;
   ST_LONG_RECORD = 16;
   BAD_OPCODE     = 8 shl 8;
@@ -625,35 +633,60 @@ begin
   Packet[Index + 1] := Value shr 16 and $FFFF;
 end;
 
-{ Skip records and tape marks. The response says how many of each. }
+{ Rewind; or skip a number of tape marks with everything before them, and then a number
+  of records, which ends early at a tape mark. The response says how many of each. }
 procedure TTqk11.Position;
 var
-  Data: TBytes;
-  Left, Records, Marks: int64;
-  Step: TTapeStep;
+  Records, Marks, RecordsLeft, MarksLeft: int64;
+  Modifiers: longint;
+
+  { False: the tape goes no further. }
+  function Skip(out Kind: TTapeStep): boolean;
+  var
+    Data: TBytes;
+  begin
+    if Modifiers and MD_REVERSE <> 0 then
+      Kind := FTape.SpaceBack(Data)
+    else
+      Kind := FTape.ReadForward(Data);
+    Result := Kind <> tsEnd;
+    if not Result and (Modifiers and MD_REVERSE <> 0) then
+      FStatus := ST_AT_START;
+  end;
+
+var
+  Kind: TTapeStep;
 begin
+  Modifiers := FPacket[PK_MODIFIERS];
+  RecordsLeft := FPacket[8] or int64(FPacket[9]) shl 16;
+  MarksLeft := FPacket[10] or int64(FPacket[11]) shl 16;
   Records := 0;
   Marks := 0;
-  if FPacket[PK_MODIFIERS] and MD_REWIND <> 0 then
-    FTape.Rewind
-  else
-  begin
-    Left := FPacket[8] + int64(FPacket[9]) shl 16 + FPacket[10] + int64(FPacket[11]) shl 16;
-    while Left > 0 do
-    begin
-      if FPacket[PK_MODIFIERS] and MD_REVERSE <> 0 then
-        Step := FTape.SpaceBack(Data)
-      else
-        Step := FTape.ReadForward(Data);
-      if Step = tsEnd then
-        break;
-      if Step = tsMark then
+  if Modifiers and MD_REWIND <> 0 then
+    FTape.Rewind;
+  if Modifiers and MD_OBJECTS <> 0 then
+    while (Records + Marks < RecordsLeft) and Skip(Kind) do
+      if Kind = tsMark then
         inc(Marks)
       else
-        inc(Records);
-      dec(Left);
-    end;
+        inc(Records)
+  else
+  begin
+    while (Marks < MarksLeft) and Skip(Kind) do
+      if Kind = tsMark then
+        inc(Marks);
+    if Marks = MarksLeft then
+      while (Records < RecordsLeft) and (FStatus = 0) and Skip(Kind) do
+        if Kind = tsRecord then
+          inc(Records)
+        else
+        begin
+          inc(Marks);
+          FStatus := ST_TAPE_MARK;
+        end;
   end;
+  if FStatus <> 0 then
+    FEndFlags := FEndFlags or EF_EXCEPTION;
   SetLong(FPacket, 8, Records);
   SetLong(FPacket, 10, Marks);
 end;
@@ -689,6 +722,7 @@ procedure TTqk11.ReadTape(Opcode: longint; ByteCount, Buffer: int64);
 var
   Count: int64;
 begin
+  SetLong(FPacket, PK_COUNT, 0);                   { until there is a record }
   case FTape.ReadForward(FRecord) of
     tsEnd: FEndFlags := EF_END_OF_TAPE;
     tsMark:
@@ -770,7 +804,9 @@ begin
     SetLong(FPacket, PK_RECORD, FRecordSize);
   end;
   FPacket[PK_LENGTH] := FResponseSize;
-  FPacket[PK_CONNECTION] := CONNECTION_TMSCP shl 8;
+  FPacket[PK_CONNECTION] := CONNECTION_TMSCP shl 8 or CREDIT;
+  if Opcode = OP_SET_CONTROLLER then
+    FPacket[PK_CONNECTION] := CONNECTION_TMSCP shl 8 or FIRST_CREDITS;
   FPacket[PK_OPCODE] := (Opcode or OP_END) and $FF or FEndFlags shl 8;
   FPacket[PK_MODIFIERS] := FStatus;
 end;

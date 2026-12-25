@@ -13,6 +13,7 @@ PASCAL_CASES sets the number of cases for each machine.
 from __future__ import annotations
 
 import argparse
+import filecmp
 import json
 import os
 import pty
@@ -75,6 +76,12 @@ def python_machine(arguments: list[str]) -> SystemBoard:
     return assemble(options, SilentTerminal())
 
 
+def run(board: SystemBoard, steps: int) -> None:
+    for _ in range(steps):
+        if not board.cpu.state.halted:
+            board.cpu.step()
+
+
 class PascalMachine:
     """The port, as a process that takes a state and gives one back."""
 
@@ -112,7 +119,8 @@ def differences(python: Any, pascal: Any, path: str = "") -> Iterator[str]:
             yield from differences(left, right, f"{path}[{i:o}]")
     elif python != pascal:
         numbers = isinstance(python, int) and isinstance(pascal, int)
-        yield f"{path}: {python:o}, not {pascal:o}" if numbers else f"{path}: {python}, not {pascal}"
+        kind = "o" if numbers else ""
+        yield f"{path}: {python:{kind}}, not {pascal:{kind}}"
 
 
 # -- random machines -----------------------------------------------------------------------
@@ -245,9 +253,7 @@ def test_lockstep(machine: str) -> None:
         pc = board.cpu.state.R[7]
         words = [f"{word:06o}" for word in board.ram.data[pc // 2:pc // 2 + 6]]
         try:
-            for _ in range(STEPS):
-                if not board.cpu.state.halted:
-                    board.cpu.step()
+            run(board, STEPS)
         except (ArithmeticError, IndexError):       # decimal strings this version cannot take
             dropped += 1
             continue
@@ -260,6 +266,109 @@ def test_lockstep(machine: str) -> None:
     pascal.close()
     assert not failures, "Python and Pascal differ:\n" + "\n".join(failures)
     assert dropped < CASES // 50
+
+
+# -- controllers ---------------------------------------------------------------------------
+
+RP06_BYTES = 815 * 19 * 22 * 512
+CONTROLLERS = {                                 # machine and media -> registers to poke
+    "11/03 rx rk rl": ((0o177170, 2), (0o177400, 8), (0o174400, 5)),
+    "11/20 pt rk tape": ((0o177550, 4), (0o177400, 8), (0o172520, 6), (0o177546, 1)),
+    "11/20 vt11": ((0o172000, 4),),
+    "11/70 rp tape": ((0o176700, 22), (0o176700, 5), (0o172520, 6), (0o172540, 3)),
+    "11/70 rp tu": ((0o176700, 22), (0o172440, 16), (0o172440, 5), (0o172540, 3)),
+    "11/94 rk rl": ((0o177400, 8), (0o174400, 5), (0o160100, 4), (0o177560, 4)),
+}
+RTI_HANDLER, TRANSFER_BUFFER = 0o700, 0o4000
+
+
+def tap_file(rng: random.Random) -> bytes:
+    data = b""
+    for _ in range(40):
+        record = rng.randbytes(rng.choice([80, 512, 513]))
+        length = len(record).to_bytes(4, "little")
+        data += length + record + b"\0" * (len(record) % 2) + length
+        data += bytes(4) * rng.choice([0, 0, 0, 0, 1])
+    return data + bytes(8)
+
+
+def media_arguments(media: list[str], directory: Path, seed: str) -> list[str]:
+    rng = random.Random(seed)
+    directory.mkdir()
+    sizes = {"rx": 77 * 26 * 128, "rk": 203 * 2 * 12 * 512, "rl": 512 * 2 * 40 * 256,
+             "rp": RP06_BYTES, "pt": 300}
+    options = {"rx": "--disk", "pt": "--papertape"}
+    arguments: list[str] = []
+    for name in media:
+        if name == "vt11":                      # not a medium: the display is an option
+            arguments.append("--vt11")
+            continue
+        path = directory / name
+        if name in sizes:
+            path.write_bytes(rng.randbytes(min(sizes[name], 300_000)))
+            os.truncate(path, sizes[name])
+        else:
+            path = path.with_suffix(".tap")
+            path.write_bytes(tap_file(rng))
+        arguments += [options.get(name, "--" + name), str(path)]
+    return arguments
+
+
+def controller_program(rng: random.Random, registers: tuple[tuple[int, int], ...]) -> list[int]:
+    """Write to a controller's registers as a driver might, start it, and count."""
+    base, count = rng.choice(registers)
+    code: list[int] = []
+    for _ in range(rng.randrange(3, 12)):
+        register = base + 2 * rng.randrange(count)
+        value = rng.choice([
+            rng.randrange(0o100), rng.randrange(0o100) | 1, rng.randrange(0o200) | 0o101,
+            -rng.randrange(1, 600) & WORD, rng.randrange(TRANSFER_BUFFER, RAM_BYTES // 2) & ~1,
+            rng.randrange(0o200000), rng.randrange(16) << 8 | rng.randrange(0o40), 0o40, 0])
+        if rng.randrange(8) == 0:
+            code += [0o105737, register + rng.randrange(2)]             # TSTB @#register
+        elif rng.randrange(12) == 0:
+            code += [0o112737, value, register + rng.randrange(2)]      # MOVB #value,@#register
+        elif rng.randrange(6) == 0:
+            code += [0o013704, register]                                # MOV @#register,R4
+        else:
+            code += [0o012737, value, register]                         # MOV #value,@#register
+    return [*code, 0o005200, 0o000776]                                  # INC R0, BR .-2
+
+
+@pytest.mark.parametrize("setup", CONTROLLERS)
+def test_controllers(tmp_path: Path, setup: str) -> None:
+    machine, *media = setup.split()
+    rng = random.Random(f"{SEED} {setup}")
+    arguments = ["--machine", machine, "--memory", f"{RAM_WORDS:o}"]
+    ours, theirs = (media_arguments(media, tmp_path / name, setup) for name in ("python", "pascal"))
+    board = python_machine([*arguments, *ours])
+    pascal = PascalMachine([*arguments, *theirs])
+    fresh = snapshot_state(board)
+    for case in range(CASES // 2):
+        if rng.randrange(4) == 0:               # otherwise go on from where the last one ended
+            restore_state(board, fresh)
+        ram = board.ram.data
+        for vector in range(0, 0o400, 4):
+            ram[vector // 2:vector // 2 + 2] = array("H", [RTI_HANDLER, 0o340])
+        ram[RTI_HANDLER // 2] = 0o2
+        program = controller_program(rng, CONTROLLERS[setup])
+        ram[0o1000 // 2:0o1000 // 2 + len(program)] = array("H", program)
+        for i in range(TRANSFER_BUFFER // 2, TRANSFER_BUFFER // 2 + 16):
+            ram[i] = rng.choice([0, i, rng.randrange(0o200000)])
+        state = board.cpu.state
+        state.R[6], state.R[7], state.halted, state.waiting = 0o600, 0o1000, False, False
+        state.trap_requests, state.psw.value = 0, rng.choice([0, 0o340])
+        before = snapshot_state(board)
+        steps = rng.choice([20, 100, 400, 4000])
+        run(board, steps)
+        found = [line for line in differences(readable(snapshot_state(board)),
+                                              readable(pascal.run(before, steps)))
+                 if "_path" not in line]
+        words = " ".join(f"{word:o}" for word in program)
+        assert not found, f"case {case}, {steps} steps, code {words}: " + "; ".join(found[:8])
+    pascal.close()
+    for path in (tmp_path / "python").iterdir():
+        assert filecmp.cmp(path, tmp_path / "pascal" / path.name, shallow=False), path.name
 
 
 # -- RT-11 ---------------------------------------------------------------------------------
@@ -285,11 +394,10 @@ def test_the_same_boot(tmp_path: Path, machine: str, device: str) -> None:
     pascal = PascalMachine(boot_arguments(machine, device, tmp_path / "pascal.dsk"))
     theirs = snapshot_state(board)
     for part in range(BOOT_PARTS):
-        for _ in range(BOOT_PART_STEPS):
-            board.cpu.step()
+        run(board, BOOT_PART_STEPS)
         theirs = pascal.run(theirs, BOOT_PART_STEPS)
         found = [line for line in differences(readable(snapshot_state(board)), readable(theirs))
-                 if "image_path" not in line]
+                 if "_path" not in line]
         assert not found, f"part {part}, PC {board.cpu.state.R[7]:o}: " + "; ".join(found[:10])
     pascal.close()
     assert (tmp_path / "python.dsk").read_bytes() == (tmp_path / "pascal.dsk").read_bytes()
