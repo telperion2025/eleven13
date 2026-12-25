@@ -42,6 +42,9 @@ type
     { Text that is only written, such as the path of an image. Reading checks
       that it is there. An empty string is null. }
     procedure Remark(const Name, Value: string);
+    procedure RemarkList(const Name: string; const Values: array of string);
+    { Reading: was this remark empty? }
+    function IsNull(const Name: string): boolean;
     procedure RemarkInt(const Name: string; Value: longint);
 
     { For lists of parts. Save: add the object of a nested archive. Load: get
@@ -237,6 +240,30 @@ begin
     FObject.Add(Name, TJSONNull.Create)
   else
     FObject.Add(Name, Value);
+end;
+
+procedure TStateArchive.RemarkList(const Name: string; const Values: array of string);
+var
+  List: TJSONArray;
+  Value: string;
+begin
+  if not FSaving then
+  begin
+    Find(Name);
+    exit;
+  end;
+  List := TJSONArray.Create;
+  FObject.Add(Name, List);
+  for Value in Values do
+    if Value = '' then
+      List.Add(TJSONNull.Create)
+    else
+      List.Add(Value);
+end;
+
+function TStateArchive.IsNull(const Name: string): boolean;
+begin
+  Result := Find(Name).IsNull;
 end;
 
 procedure TStateArchive.RemarkInt(const Name: string; Value: longint);

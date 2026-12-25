@@ -24,9 +24,9 @@ const
     '_seek_done', '_heads_arrived', '_rewound', '_record_ready', '_write_eof', '_rewind_done',
     '_space_step', '_read_frame', '_punch_frame', '');
 
-  { The clocks and the console. When nothing else is scheduled, a waiting
+  { The clocks, and looking for input. When nothing else is scheduled, a waiting
     machine is idle. }
-  BackgroundEvents = [evPump, evTxComplete, evTick, evScan, evTxDone];
+  BackgroundEvents = [evPump, evTick, evScan];
 
 type
   TEventTarget = class
@@ -61,7 +61,7 @@ type
     { For restoring a snapshot }
     procedure Clear;
     procedure Restore(const Event: TClockEvent);
-    { Nothing is scheduled except clock ticks and console traffic. }
+    { Nothing is scheduled except clock ticks and looking for input. }
     function OnlyBackgroundEvents: boolean;
     property Count: integer read FCount;
     { When the next event runs, or a cycle that is never reached }
