@@ -15,8 +15,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import pty
 import random
+import select
+import shutil
 import subprocess
+import time
 from array import array
 from collections.abc import Iterator
 from pathlib import Path
@@ -25,10 +29,17 @@ from typing import Any
 import pytest
 
 from pdp11.board import SystemBoard
-from pdp11.control.snapshot import _unpack_words, load_snapshot, restore_state, snapshot_state
+from pdp11.control.snapshot import (
+    _unpack_words,
+    load_snapshot,
+    restore_state,
+    save_snapshot,
+    snapshot_state,
+)
 from pdp11.cpu.mmu import MD_KER, MD_SUP, MD_USR, SPACE_D, SPACE_I, apr_index
 from pdp11.graphics.terminal import TerminalFrontend
 from pdp11.main import assemble, build_arg_parser
+from pdp11.tests.test_rt11 import IMAGES, RK05_V4, RL02_V5, RX01_V4
 
 BUILD = Path(__file__).parents[2] / "pascal" / "build"
 LOCKSTEP = BUILD / "lockstep"
@@ -40,6 +51,7 @@ SEED = int(os.environ.get("PASCAL_SEED", "11"))
 RAM_WORDS = 0o10000
 RAM_BYTES = 2 * RAM_WORDS
 STEPS = 4
+BOOT_PARTS, BOOT_PART_STEPS = 40, 20_000
 WORD = 0o177777
 MACHINES = ("11/03", "11/20", "11/70", "11/94")
 DEVICE_WORDS = {                        # registers worth poking: RK, RX, RH, TM, clocks, console
@@ -250,6 +262,114 @@ def test_lockstep(machine: str) -> None:
     assert dropped < CASES // 50
 
 
+# -- RT-11 ---------------------------------------------------------------------------------
+
+BOOTS = [("11/03", "rx"), ("11/03", "rk"), ("11/20", "rk"), ("11/70", "rk"), ("11/70", "rl"),
+         ("11/94", "rl")]
+IMAGE_OF = {"rx": RX01_V4, "rk": RK05_V4, "rl": RL02_V5}
+OPTION_OF = {"rx": "--disk", "rk": "--rk", "rl": "--rl"}
+
+
+def boot_arguments(machine: str, device: str, disk: Path) -> list[str]:
+    shutil.copyfile(IMAGES / IMAGE_OF[device], disk)
+    memory = ["--memory", "400000"] if machine in ("11/70", "11/94") else []
+    return ["--machine", machine, *memory, OPTION_OF[device], str(disk), "--boot", device]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize(("machine", "device"), BOOTS)
+def test_the_same_boot(tmp_path: Path, machine: str, device: str) -> None:
+    """Both versions boot a disk from the same state, and are compared on the way: the
+    devices do the same things at the same bus cycles."""
+    board = python_machine(boot_arguments(machine, device, tmp_path / "python.dsk"))
+    pascal = PascalMachine(boot_arguments(machine, device, tmp_path / "pascal.dsk"))
+    theirs = snapshot_state(board)
+    for part in range(BOOT_PARTS):
+        for _ in range(BOOT_PART_STEPS):
+            board.cpu.step()
+        theirs = pascal.run(theirs, BOOT_PART_STEPS)
+        found = [line for line in differences(readable(snapshot_state(board)), readable(theirs))
+                 if "image_path" not in line]
+        assert not found, f"part {part}, PC {board.cpu.state.R[7]:o}: " + "; ".join(found[:10])
+    pascal.close()
+    assert (tmp_path / "python.dsk").read_bytes() == (tmp_path / "pascal.dsk").read_bytes()
+
+
+class Console:
+    """The emulator itself, on a pseudo-terminal as a person has it."""
+
+    def __init__(self, arguments: list[str]) -> None:
+        self.master, slave = pty.openpty()
+        self.process = subprocess.Popen([EMULATOR, *arguments], stdin=slave, stdout=slave,
+                                        stderr=slave, start_new_session=True)
+        os.close(slave)
+
+    def run_until(self, text: str, seconds: float = 60) -> str:
+        output = ""
+        end = time.monotonic() + seconds
+        while text not in output:
+            ready = select.select([self.master], [], [], max(0, end - time.monotonic()))[0]
+            assert ready, f"{text!r} never appeared; console: {output!r}"
+            output += os.read(self.master, 4096).decode("latin-1").replace("\r", "")
+        return output
+
+    def command(self, line: str) -> str:
+        os.write(self.master, line.encode() + b"\r")
+        return self.run_until("\n.")
+
+    def close(self) -> None:
+        self.process.terminate()
+        self.process.wait()
+        os.close(self.master)
+
+
+@pytest.mark.slow
+def test_rt11_v4_writes_files(tmp_path: Path) -> None:
+    rt11 = Console(boot_arguments("11/03", "rx", tmp_path / "system.dsk"))
+    try:
+        rt11.run_until("D 56=0\n\n.")
+        rt11.command("COPY V4USER.TXT COPY.TXT")
+        assert "COPY  .TXT" in rt11.command("DIR *.TXT")
+        assert "Welcome to RT-11 Version 4" in rt11.command("TYPE COPY.TXT")
+    finally:
+        rt11.close()
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("machine", ["11/03", "11/70", "11/94"])
+def test_rt11_v5(tmp_path: Path, machine: str) -> None:
+    rt11 = Console(boot_arguments(machine, "rl", tmp_path / "system.dsk"))
+    try:
+        rt11.run_until("Welcome to RT-11 V5.3")
+    finally:
+        rt11.close()
+
+
+@pytest.mark.slow
+def test_stop_save_and_go_on(tmp_path: Path) -> None:
+    disk, snapshot = tmp_path / "system.dsk", str(tmp_path / "snapshot.json")
+    arguments = boot_arguments("11/20", "rk", disk)
+    rt11 = Console([*arguments, "--save", snapshot])
+    try:
+        rt11.run_until("D 56=0\n\n.")
+        os.write(rt11.master, b"SHOW CON\x05")         # Ctrl-E in the middle of a command
+        rt11.run_until("@")
+        os.write(rt11.master, b"Q\r")
+        assert rt11.process.wait(30) == 0
+    finally:
+        rt11.close()
+    del arguments[-2:]                                  # --boot
+    rt11 = Console([*arguments, "--restore", snapshot])
+    try:
+        rt11.run_until("@")
+        os.write(rt11.master, b"P\r")
+        assert "PDP 11/15,20 Processor" in rt11.command("FIG")
+    finally:
+        rt11.close()
+
+
+# -- snapshots -----------------------------------------------------------------------------
+
 def test_snapshots_work_in_both_directions(tmp_path: Path) -> None:
     ours, theirs = tmp_path / "python.json", tmp_path / "pascal.json"
     arguments = ["--machine", "11/70", "--memory", f"{RAM_WORDS:o}"]
@@ -258,7 +378,6 @@ def test_snapshots_work_in_both_directions(tmp_path: Path) -> None:
     board = python_machine(arguments)
     restore_state(board, load_snapshot(str(theirs)))
     assert board.cpu.state.halted
-    from pdp11.control.snapshot import save_snapshot
     save_snapshot(board, str(ours))
     subprocess.run([EMULATOR, *arguments, "--restore", ours, "--save", theirs], input=b"",
                    check=True, capture_output=True)

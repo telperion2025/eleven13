@@ -24,9 +24,10 @@ const
 type
   THostConsole = class
   private
-    FInput: array[0..1023] of byte;       { ring }
+    FInput: array[0..16383] of byte;      { ring }
     FHead, FCount: integer;
     FEof: boolean;
+    FBreak: boolean;
     FIsTty: boolean;
     FOutput: array[0..4095] of byte;
     FOutputCount: integer;
@@ -42,7 +43,7 @@ type
     procedure Flush;
     { Sleep, but only until a key is pressed. }
     procedure Sleep(Milliseconds: integer);
-    { BREAK has been pressed. Asking takes it out of the input. }
+    { BREAK has been pressed since the last call. }
     function BreakPressed: boolean;
     property IsTty: boolean read FIsTty;
   end;
@@ -105,7 +106,7 @@ var
 procedure RestoreMode;
 begin
   if ModeSaved then
-    TCSetAttr(0, TCSADRAIN, SavedMode);
+    TCSetAttr(0, TCSANOW, SavedMode);
   ModeSaved := false;
 end;
 
@@ -127,7 +128,7 @@ begin
   fpSignal(SIGINT, @EndedBySignal);
   Mode := SavedMode;
   CFMakeRaw(Mode);
-  TCSetAttr(0, TCSADRAIN, Mode);
+  TCSetAttr(0, TCSANOW, Mode);
 end;
 
 { -- THostConsole -------------------------------------------------------------------- }
@@ -168,7 +169,9 @@ begin
   if Count <= 0 then
     FEof := not ((Count < 0) and (fpGetErrno = ESysEINTR));
   for i := 0 to Count - 1 do
-    if Buffer[i] <= 127 then         { the guest has no use for other characters }
+    if Buffer[i] = KEY_BREAK then
+      FBreak := true                 { not for the guest }
+    else if Buffer[i] <= 127 then         { the guest has no use for other characters }
     begin
       FInput[(FHead + FCount) mod length(FInput)] := Buffer[i];
       inc(FCount);
@@ -191,6 +194,7 @@ begin
   Flush;
   while (FCount = 0) and not FEof do
     Fill(-1);
+  FBreak := false;                   { the guest has stopped already }
   Result := Read;
 end;
 
@@ -228,19 +232,10 @@ begin
 end;
 
 function THostConsole.BreakPressed: boolean;
-var
-  i, j: integer;
 begin
   Fill(0);
-  Result := false;
-  for i := 0 to FCount - 1 do
-    if FInput[(FHead + i) mod length(FInput)] = KEY_BREAK then
-    begin
-      for j := i to FCount - 2 do
-        FInput[(FHead + j) mod length(FInput)] := FInput[(FHead + j + 1) mod length(FInput)];
-      dec(FCount);
-      exit(true);
-    end;
+  Result := FBreak;
+  FBreak := false;
 end;
 
 { -- terminals ------------------------------------------------------------------------- }
