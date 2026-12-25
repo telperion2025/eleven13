@@ -460,7 +460,9 @@ def test_stop_save_and_go_on(tmp_path: Path) -> None:
     rt11 = Console([*arguments, "--save", snapshot])
     try:
         rt11.run_until("D 56=0\n\n.")
-        os.write(rt11.master, b"SHOW CON\x05")         # Ctrl-E in the middle of a command
+        os.write(rt11.master, b"SHOW CON")
+        rt11.run_until("SHOW CON")
+        os.write(rt11.master, b"lost\x05")              # Ctrl-E in the middle of a command
         rt11.run_until("@")
         os.write(rt11.master, b"Q\r")
         assert rt11.process.wait(30) == 0
@@ -471,9 +473,23 @@ def test_stop_save_and_go_on(tmp_path: Path) -> None:
     try:
         rt11.run_until("@")
         os.write(rt11.master, b"P\r")
-        assert "PDP 11/15,20 Processor" in rt11.command("FIG")
+        rt11.command("\x15")                            # Ctrl-U: whatever was read in time
+        assert "PDP 11/15,20 Processor" in rt11.command("SHOW CONFIG")
     finally:
         rt11.close()
+
+
+@pytest.mark.slow
+def test_ends_when_the_terminal_goes_away(tmp_path: Path) -> None:
+    rt11 = Console(boot_arguments("11/20", "rk", tmp_path / "system.dsk"))
+    try:
+        rt11.run_until("D 56=0\n\n.")
+    finally:
+        os.close(rt11.master)
+    try:
+        assert rt11.process.wait(30) == 0
+    finally:
+        rt11.process.kill()
 
 
 # -- snapshots -----------------------------------------------------------------------------

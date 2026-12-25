@@ -45,6 +45,8 @@ type
     procedure Sleep(Milliseconds: integer);
     { BREAK has been pressed since the last call. }
     function BreakPressed: boolean;
+    { The terminal has gone: its window was closed. }
+    function HungUp: boolean;
     property IsTty: boolean read FIsTty;
   end;
 
@@ -170,7 +172,10 @@ begin
     FEof := not ((Count < 0) and (fpGetErrno = ESysEINTR));
   for i := 0 to Count - 1 do
     if Buffer[i] = KEY_BREAK then
-      FBreak := true                 { not for the guest }
+    begin
+      FBreak := true;                { not for the guest }
+      FCount := 0;                   { and what it has not read is not for the monitor }
+    end
     else if Buffer[i] <= 127 then         { the guest has no use for other characters }
     begin
       FInput[(FHead + FCount) mod length(FInput)] := Buffer[i];
@@ -229,6 +234,11 @@ begin
     SysUtils.Sleep(Milliseconds)
   else
     Fill(Milliseconds);
+end;
+
+function THostConsole.HungUp: boolean;
+begin
+  Result := FIsTty and FEof;
 end;
 
 function THostConsole.BreakPressed: boolean;

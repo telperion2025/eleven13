@@ -98,10 +98,10 @@ begin
         Machine.Cpu.IdleCycles := 0;
       end;
       Host.Flush;
-      if Host.BreakPressed then
+      if Host.BreakPressed or Host.HungUp then
         Machine.Board.State.Halted := true;
     end;
-    if Shell.Run = mrQuit then
+    if Host.HungUp or (Shell.Run = mrQuit) then
       break;
     Machine.Board.State.Halted := false;
   until false;
