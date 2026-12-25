@@ -1,4 +1,4 @@
-{ The commercial instruction set of the 11/94, opcodes 076000-076177:
+{ The commercial instruction set of the 11/94, opcodes 076000-076377 (bit 7 is ignored):
 
       020-027 L2DR     load two string descriptors from the list at Rn into R0-R3
       060-067 L3DR     load three, into R0-R5
@@ -317,7 +317,7 @@ begin
     Carry := false;
   C.State.Psw := (C.State.Psw and not (PSW_V or PSW_C)) or ord(Overflow) shl 1 or ord(Carry);
   WriteDecimal(C, Descriptors[2], Value, Value.Negative);
-  SetWordCodes(C, Value.LowBits, Overflow, Carry);
+  SetWordCodes(C, Value.LowBits and WORD_MASK, Overflow, Carry);
 end;
 
 procedure AddDecimal(C: TCpu);
@@ -349,7 +349,7 @@ begin
   Second := DescriptorOperand(C, 1);
   A := ReadDecimal(C, First);
   B := ReadDecimal(C, Second);
-  SetWordCodes(C, DecimalAdd(A, DecimalNegate(B)).LowBits, false, DecimalCompare(A, B) < 0);
+  SetWordCodes(C, DecimalAdd(A, DecimalNegate(B)).LowBits and WORD_MASK, false, DecimalCompare(A, B) < 0);
 end;
 
 { ASHN and ASHP. The argument has the count in <6:0>, the direction in <7> (1 is to
@@ -425,17 +425,17 @@ var
   Number: TDecimal;
   Value: int64;
   Bits: longword;
-  Fits: boolean;
+  Fits, MinusSign: boolean;
 begin
   Destination := -1;
   if IsInline(C) then
     Destination := InlineWord(C);
-  Number := ReadDecimal(C, Source);
+  Number := ReadDecimal(C, Source, MinusSign);
   Value := Number.AsInt64(Fits);
   Bits := Number.LowBits;
   SetCodes(C, Bits and $80000000 <> 0, Bits = 0,
     not Fits or (Value > high(longint)) or (Value < low(longint)),
-    Number.Negative and (Bits <> 0));
+    MinusSign and (Bits <> 0));
   if Destination >= 0 then
   begin
     C.Board.WriteWord(Destination, Bits and WORD_MASK);
@@ -795,7 +795,7 @@ procedure DefineCommercialInstructions(C: TCpu);
 
   procedure DefineBoth(Code: longint; Handler: TInstruction);
   begin
-    C.Define(&076000 or Code, &177677, capCis, Handler);
+    C.Define(&076000 or Code, &177477, capCis, Handler);
   end;
 
 var

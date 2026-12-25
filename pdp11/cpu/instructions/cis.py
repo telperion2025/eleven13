@@ -401,6 +401,7 @@ def _cvt(cpu: CPU, op: int, inline: bool) -> None:
             _cvt_write(bus, dst[0], dst[1], sign, mag, False)
         else:                                           # numeric -> packed
             sign, mag = _cvt_read(bus, src[0], src[1], False)
+            mag = abs(mag)      # characters below "0" can make it negative
             _cvt_write(bus, dst[0], dst[1], sign, mag, True)
         _cvt_cc(psw, dst[0], sign, mag)
         if not inline:

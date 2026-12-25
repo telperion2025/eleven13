@@ -1,0 +1,266 @@
+"""
+Comparison of the Free Pascal port (pascal/) with this version.
+
+Random machine states, with instructions in memory that suit the machine, are given to
+both. Both execute the same number of instructions, and then their whole states must be
+equal: registers, memory, memory management, devices and the clock's event queue. The
+seed is fixed, so a failure repeats.
+
+Skipped unless the port's test tools are built (`make -C pascal test-tools`; CI does it).
+PASCAL_CASES sets the number of cases for each machine.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import random
+import subprocess
+from array import array
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from pdp11.board import SystemBoard
+from pdp11.control.snapshot import _unpack_words, load_snapshot, restore_state, snapshot_state
+from pdp11.cpu.mmu import MD_KER, MD_SUP, MD_USR, SPACE_D, SPACE_I, apr_index
+from pdp11.graphics.terminal import TerminalFrontend
+from pdp11.main import assemble, build_arg_parser
+
+BUILD = Path(__file__).parents[2] / "pascal" / "build"
+LOCKSTEP = BUILD / "lockstep"
+EMULATOR = BUILD / "eleven13-checked"
+pytestmark = pytest.mark.skipif(not LOCKSTEP.exists(), reason="the Pascal port is not built")
+
+CASES = int(os.environ.get("PASCAL_CASES", "600"))
+SEED = int(os.environ.get("PASCAL_SEED", "11"))
+RAM_WORDS = 0o10000
+RAM_BYTES = 2 * RAM_WORDS
+STEPS = 4
+WORD = 0o177777
+MACHINES = ("11/03", "11/20", "11/70", "11/94")
+DEVICE_WORDS = {                        # registers worth poking: RK, RX, RH, TM, clocks, console
+    "11/03": (0o177400, 0o177170, 0o177560, 0o177546, 0o160100),
+    "11/20": (0o177550, 0o177560, 0o177546, 0o177570, 0o177776),
+    "11/70": (0o176700, 0o172520, 0o177560, 0o177740, 0o177570, 0o172300, 0o177572, 0o170200),
+    "11/94": (0o177400, 0o174500, 0o177560, 0o177740, 0o172300, 0o177572, 0o170400),
+}
+
+
+class SilentTerminal(TerminalFrontend):
+    def read(self) -> int | None:
+        return None
+
+    def write(self, byte: int) -> None:
+        pass
+
+
+def python_machine(arguments: list[str]) -> SystemBoard:
+    options: argparse.Namespace = build_arg_parser().parse_args(arguments)
+    return assemble(options, SilentTerminal())
+
+
+class PascalMachine:
+    """The port, as a process that takes a state and gives one back."""
+
+    def __init__(self, arguments: list[str]) -> None:
+        self.process = subprocess.Popen([LOCKSTEP, *arguments], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, text=True)
+
+    def run(self, state: dict[str, Any], steps: int) -> dict[str, Any]:
+        assert self.process.stdin is not None and self.process.stdout is not None
+        self.process.stdin.write(f"{steps} {json.dumps(state)}\n")
+        self.process.stdin.flush()
+        answer = self.process.stdout.readline()
+        assert answer, "the Pascal version has crashed"
+        result: dict[str, Any] = json.loads(answer)
+        return result
+
+    def close(self) -> None:
+        self.process.communicate()
+
+
+def readable(state: dict[str, Any]) -> dict[str, Any]:
+    """The state with memory as a list of words: compressed data may differ."""
+    memory = {name: list(_unpack_words(state[name]["data"], state[name]["words"]))
+              for name in ("ram", "rom") if state[name] is not None}
+    return {**state, **memory}
+
+
+def differences(python: Any, pascal: Any, path: str = "") -> Iterator[str]:
+    if isinstance(python, dict) and isinstance(pascal, dict):
+        for key in sorted(python.keys() | pascal.keys()):
+            yield from differences(python.get(key, "nothing"), pascal.get(key, "nothing"),
+                                   f"{path}.{key}")
+    elif isinstance(python, list) and isinstance(pascal, list) and len(python) == len(pascal):
+        for i, (left, right) in enumerate(zip(python, pascal, strict=True)):
+            yield from differences(left, right, f"{path}[{i:o}]")
+    elif python != pascal:
+        numbers = isinstance(python, int) and isinstance(pascal, int)
+        yield f"{path}: {python:o}, not {pascal:o}" if numbers else f"{path}: {python}, not {pascal}"
+
+
+# -- random machines -----------------------------------------------------------------------
+
+def random_opcode(rng: random.Random, machine: str) -> int:
+    kind = rng.randrange(20)
+    if kind < 6:                                              # two operands
+        return rng.choice([1, 2, 3, 4, 5, 6, 9, 10, 11, 12, 13, 14]) << 12 | rng.randrange(4096)
+    if kind < 10:                                             # one operand
+        return rng.choice([0, 0o100000]) | rng.randrange(0o5000, 0o7000)
+    if kind == 10:                                            # branches
+        return rng.choice([0, 0o100000]) | rng.randrange(0o400, 0o4000)
+    if kind == 11:                                            # JMP to SWAB, JSR
+        return rng.choice([rng.randrange(0o100, 0o400), 0o4000 | rng.randrange(0o1000)])
+    if kind == 12:
+        return rng.choice([rng.randrange(1, 0o10), 0o104000 | rng.randrange(0o1000), 0, 6, 2])
+    if kind < 15:                                             # EIS, FIS, SOB
+        return 0o070000 | rng.randrange(0o10000)
+    if kind < 18 and machine in ("11/70", "11/94"):
+        return 0o170000 | rng.randrange(0o10000)
+    if machine == "11/94":
+        return 0o076000 | rng.choice([0, 0o100]) | rng.randrange(0o20, 0o100)
+    return rng.randrange(0o200000)
+
+
+def random_address(rng: random.Random, machine: str) -> int:
+    kind = rng.randrange(40)
+    if kind == 0:
+        return rng.randrange(0o200000)
+    if kind == 1:
+        return rng.choice(DEVICE_WORDS[machine]) + 2 * rng.randrange(8) & WORD
+    if kind == 2:
+        return rng.randrange(0o1000)
+    if kind == 3:
+        return rng.randrange(RAM_BYTES)
+    return rng.randrange(0o1000, RAM_BYTES - 0o100) & ~1
+
+
+def random_psw(rng: random.Random, machine: str) -> int:
+    psw = rng.randrange(16) | rng.choice([0, 0, 0o340, rng.randrange(8) << 5])
+    if rng.randrange(20) == 0:
+        psw |= 0o20
+    if machine in ("11/70", "11/94"):
+        mode, previous = rng.choice([0, 0, 0, 1, 3]), rng.choice([0, 1, 3])
+        psw |= mode << 14 | previous << 12 | rng.choice([0, 0o4000])
+        if machine == "11/94" and rng.randrange(8) == 0:
+            psw |= 0o400                                      # interrupted CIS instruction
+    return psw
+
+
+def randomise_mmu(rng: random.Random, board: SystemBoard) -> None:
+    mmu = board.mmu
+    assert mmu is not None
+    enabled = rng.randrange(2)
+    for space in (SPACE_I, SPACE_D):
+        for mode in (MD_KER, MD_SUP, MD_USR):
+            for page in range(8):
+                index = apr_index(space, mode, page)
+                access = rng.choice([6, 6, 6, 6, 6, 4, 2, 5, 1, 0])
+                length = rng.choice([0o177, 0o177, 0o177, rng.randrange(128)]) << 8
+                down = 0
+                if rng.randrange(10) == 0:
+                    down, length = 0o10, rng.choice([0, rng.randrange(128)]) << 8
+                mmu.pdr[index] = access | down | length
+                mmu.par[index] = rng.choice([0, 0, rng.randrange(RAM_BYTES // 64)])
+                if page == 7:
+                    mmu.par[index] = 0o177600
+    mmu.mmr0 = enabled | (0o1000 if board.profile.key == "11/70" and rng.randrange(4) == 0 else 0)
+    mmu.mmr3 = rng.randrange(8) | 0o20
+
+
+def packed_decimal(rng: random.Random, size: int) -> bytes:
+    digits = [rng.randrange(10) for _ in range(2 * size - 1)] + [rng.choice([12, 13, 15])]
+    return bytes(digits[i] << 4 | digits[i + 1] for i in range(0, 2 * size, 2))
+
+
+def randomise(rng: random.Random, board: SystemBoard, machine: str) -> None:
+    ram = array("H", (rng.randrange(0o200000) for _ in range(RAM_WORDS)))
+    for vector in range(0, 0o400, 4):                         # handlers in memory
+        ram[vector // 2] = rng.randrange(0o1000, RAM_BYTES) & ~1
+        ram[vector // 2 + 1] = random_psw(rng, machine) & ~0o20
+    for i in range(0o400, RAM_WORDS, 3):                      # pointers for the indirect modes
+        ram[i] = random_address(rng, machine)
+    start = rng.randrange(0o1000, RAM_BYTES - 0o200) & ~1
+    for i in range(24):
+        ram[start // 2 + i] = random_opcode(rng, machine) if i % 3 != 2 \
+            else random_address(rng, machine)
+    state = board.cpu.state
+    registers = [random_address(rng, machine) for _ in range(6)]
+    if ram[start // 2] & 0o177000 == 0o076000:                # CIS: descriptors and strings
+        text = bytearray(ram.tobytes())
+        for at in range(0o4000, RAM_BYTES, 16):
+            text[at:at + 16] = rng.choice([
+                packed_decimal(rng, 16), bytes(rng.randrange(0o60, 0o72) for _ in range(16)),
+                packed_decimal(rng, 4) * 4])
+        ram = array("H", bytes(text))
+        registers = [rng.randrange(9) << 12 & 0o70000 | rng.randrange(1, 32) if i % 2 == 0
+                     else rng.randrange(0o4000, RAM_BYTES - 0o100) for i in range(6)]
+        for i in range(1, 7, 2):
+            ram[start // 2 + i] = rng.randrange(0o4000, RAM_BYTES - 0o200) & ~1
+        for i in range(0o4000 // 2, RAM_WORDS, 8):            # descriptors in memory too
+            if rng.randrange(3) == 0:
+                ram[i:i + 2] = array("H", registers[2:4])
+    board.ram.data = ram
+    state.R = array("H", [*registers, random_address(rng, machine) & ~1, start])
+    state.sps = array("H", (random_address(rng, machine) & ~1 for _ in range(4)))
+    state.other_set = array("H", (random_address(rng, machine) for _ in range(6)))
+    state.psw.value = random_psw(rng, machine)
+    if board.profile.has_mmu:
+        randomise_mmu(rng, board)
+        state.fp.ac = [rng.choice([0, rng.getrandbits(64), rng.getrandbits(62) | 0o34 << 57])
+                       for _ in range(6)]
+        state.fp.fps = rng.choice([0, 0o200, 0o300, 0o140, rng.randrange(0o200000)]) & 0o147757
+        state.stack_limit = rng.choice([0, 0, 0, 0o1000]) if machine == "11/70" else 0
+
+
+@pytest.mark.parametrize("machine", MACHINES)
+def test_lockstep(machine: str) -> None:
+    rng = random.Random(f"{SEED} {machine}")
+    arguments = ["--machine", machine, "--memory", f"{RAM_WORDS:o}"]
+    board = python_machine(arguments)
+    fresh = snapshot_state(board)
+    pascal = PascalMachine(arguments)
+    failures: list[str] = []
+    dropped = 0
+    for case in range(CASES):
+        restore_state(board, fresh)
+        randomise(rng, board, machine)
+        before = snapshot_state(board)
+        pc = board.cpu.state.R[7]
+        words = [f"{word:06o}" for word in board.ram.data[pc // 2:pc // 2 + 6]]
+        try:
+            for _ in range(STEPS):
+                if not board.cpu.state.halted:
+                    board.cpu.step()
+        except (ArithmeticError, IndexError):       # decimal strings this version cannot take
+            dropped += 1
+            continue
+        found = list(differences(readable(snapshot_state(board)),
+                                 readable(pascal.run(before, STEPS))))
+        if found:
+            failures.append(f"case {case}, code {' '.join(words)}: " + "; ".join(found[:6]))
+            if len(failures) == 10:
+                break
+    pascal.close()
+    assert not failures, "Python and Pascal differ:\n" + "\n".join(failures)
+    assert dropped < CASES // 50
+
+
+def test_snapshots_work_in_both_directions(tmp_path: Path) -> None:
+    ours, theirs = tmp_path / "python.json", tmp_path / "pascal.json"
+    arguments = ["--machine", "11/70", "--memory", f"{RAM_WORDS:o}"]
+    subprocess.run([EMULATOR, *arguments, "--save", theirs], input=b"", check=True,
+                   capture_output=True)
+    board = python_machine(arguments)
+    restore_state(board, load_snapshot(str(theirs)))
+    assert board.cpu.state.halted
+    from pdp11.control.snapshot import save_snapshot
+    save_snapshot(board, str(ours))
+    subprocess.run([EMULATOR, *arguments, "--restore", ours, "--save", theirs], input=b"",
+                   check=True, capture_output=True)
+    assert not list(differences(readable(load_snapshot(str(ours))),
+                                readable(load_snapshot(str(theirs)))))
