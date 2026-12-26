@@ -181,9 +181,9 @@ def test_used_rl_pack_keeps_its_last_track(tmp_path):
 
 
 def test_registers_written_during_a_transfer(tmp_path):
-    """Another drive, without a pack, is selected, and then an address past the end."""
+    """Another drive, without a pack, is selected, and then an address past the end of the track."""
     dev, board, _clock = make(tmp_path)
-    for register, value in ((RLCS, 0o400 | RLCS_DONE), (RLDA, 0o177600)):
+    for register, value in ((RLCS, 0o400 | RLCS_DONE), (RLDA, 0o50)):
         for function in (FNC_WRITE, FNC_READ):
             dev.write_word(RLCS, RLCS_DONE)
             dev.write_word(RLDA, 0)
