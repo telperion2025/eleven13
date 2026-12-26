@@ -119,6 +119,32 @@ def test_programs_run(directory: Path, machine: str) -> None:
         assert rt11.command(key).strip() == "?BCPL-F-" + message
 
 
+def interrupts_everywhere(rt11: build.Rt11) -> None:
+    """After each instruction, overwrite the two words below the stack pointer, as an
+    interrupt would. A program must not have anything there."""
+    step, ram, state = rt11.board.cpu.step, rt11.board.ram, rt11.board.cpu.state
+
+    def step_and_overwrite() -> None:
+        step()
+        if state.psw.value & 0o340 == 0:
+            ram.write_word(state.R[6] - 2, 0o123457)
+            ram.write_word(state.R[6] - 4, 0o123457)
+
+    rt11.board.cpu.step = step_and_overwrite  # type: ignore[method-assign]
+
+
+@pytest.mark.slow
+def test_interrupts_do_no_harm(directory: Path) -> None:
+    for name in ["LANG", "JUMPS"]:
+        build.compile_here(directory, name)
+    rt11 = build.Rt11(directory, [], files={
+        f"{n}.SAV": (directory / f"{n}.SAV").read_bytes() for n in ["LANG", "JUMPS"]})
+    expected = rt11.command("RUN LANG")
+    interrupts_everywhere(rt11)
+    assert rt11.command("RUN LANG") == expected
+    assert rt11.command("RUN JUMPS", millions=5).strip() == "+" * 24 + "\nAll done"
+
+
 @pytest.mark.slow
 def test_compiler_runs_on_the_11_03(directory: Path, floppy: Rt11Disk) -> None:
     disk = Rt11Disk(floppy.path)

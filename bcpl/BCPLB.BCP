@@ -986,10 +986,12 @@ $( LET OP, A, B = !T, T!1, T!2
                                DEAD := TRUE
                             $)
                        ENDCASE
-      CASE S.COLON:    LAB(B!1)                 // SP may be anything here
-                       WORD(MOV | #506)
+      CASE S.COLON:    LAB(B!1)                 // SP may be anything here. Set it in
+                       // one step: an interrupt uses the words below it.
+                       WORD(MOV | #501)         // MOV R5,R1
                        SPLIST := LIST3(CP+1, PUSHD<<1, SPLIST)
-                       OPNUM(SUB, 0, STACKP)
+                       OPNUM(SUB, 0, 1)
+                       WORD(MOV | #106)         // MOV R1,SP
    $)
 $)
 
