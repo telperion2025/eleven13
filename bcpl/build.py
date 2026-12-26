@@ -24,8 +24,9 @@ sys.path[:0] = [str(HERE), str(HERE.parent)]
 from bootstrap import run  # noqa: E402
 from rt11disk import Rt11Disk, is_binary, text_to_rt11  # noqa: E402
 
+from pdp11.graphics.terminal import RawTerminal  # noqa: E402
 from pdp11.main import assemble, build_arg_parser  # noqa: E402
-from pdp11.tests.test_console import ConsoleTerminal, FakeBackend  # noqa: E402
+from pdp11.tests.test_console import FakeBackend  # noqa: E402
 
 SYSTEM_DISK = HERE.parent / "images" / "RTV4RK.00"
 SOURCES = ["BCPL.BCP", "BCPLB.BCP", "BLIB.BCP", "BCPLRT.MAC"]
@@ -49,7 +50,7 @@ class Rt11:
             arguments += ["--disk", str(floppy)]
         self.backend = FakeBackend()
         self.board = assemble(build_arg_parser().parse_args(arguments),
-                              ConsoleTerminal(self.backend))
+                              RawTerminal(self.backend))   # Ctrl-C is for RT-11
         self.run_until("D 56=0\n\n.")
 
     def run_until(self, text: str, start: int = 0, millions: int = 20) -> str:

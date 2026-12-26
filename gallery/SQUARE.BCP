@@ -1,0 +1,25 @@
+// After Vera Molnar, "(Des)Ordres", 1974. Each place has squares inside
+// squares. Some are left out, and their corners are not quite where they
+// should be: hardly in most places, but a good deal in a few.
+
+MANIFEST $( SSIDE = 120; SCOLS = 7; SROWS = 5; SRINGS = 8 $)
+
+LET WOBBLY(X, Y, R, W) BE               // a square, 2*R wide
+$( LET X0, Y0 = X-R+SHAKE(W), Y-R+SHAKE(W)
+   MOVETO(X0, Y0)
+   DRAWTO(X+R+SHAKE(W), Y-R+SHAKE(W))
+   DRAWTO(X+R+SHAKE(W), Y+R+SHAKE(W))
+   DRAWTO(X-R+SHAKE(W), Y+R+SHAKE(W))
+   DRAWTO(X0, Y0)
+$)
+
+AND SQUARES() BE
+FOR ROW = 0 TO SROWS-1 DO
+   FOR COL = 0 TO SCOLS-1 DO
+   $( LET X = 152 + COL*SSIDE
+      LET Y = 640 - ROW*SSIDE
+      LET W = PICK(4)=0 -> 4+PICK(6), PICK(3)
+      LET GAPS = 1+PICK(5)              // in 10
+      FOR I = 1 TO SRINGS DO
+         IF PICK(10)>=GAPS DO WOBBLY(X, Y, I*7, W)
+   $)

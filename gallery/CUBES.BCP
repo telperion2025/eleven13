@@ -1,0 +1,49 @@
+// After Manfred Mohr, "Cubic Limit", 1973-77. A cube turns a little from
+// place to place, and is drawn with only some of its 12 edges: one at the
+// top left, and one more every few places until it is whole.
+
+MANIFEST $( CSIDE = 88; CCOLS = 10; CROWS = 7 $)
+
+// The cube with its middle at X,Y, turned by B degrees around the upright
+// axis and then by A around the level one. The bits of a corner's number
+// say on which sides it is. Lengths are in 16ths of a point.
+
+LET CUBE(X, Y, A, B, EDGES, N) BE
+$( LET PX, PY = VEC 7, VEC 7
+   LET CA, SA = COSINE(A, 10000), SINE(A, 10000)
+   LET CB, SB = COSINE(B, 400), SINE(B, 400)
+   FOR I = 0 TO 7 DO
+   $( LET X1 = ((I&1)=0 -> -CB, CB) + ((I&4)=0 -> -SB, SB)
+      LET Z1 = ((I&1)=0 -> SB, -SB) + ((I&4)=0 -> -CB, CB)
+      LET Y1 = (I&2)=0 -> -400, 400
+      PX!I := X + X1/16
+      PY!I := Y + (MULDIV(Y1, CA, 10000) - MULDIV(Z1, SA, 10000))/16
+   $)
+   FOR I = 0 TO N-1 DO
+   $( LET FROM, TO1 = EDGES!I & 7, EDGES!I>>3
+      MOVETO(PX!FROM, PY!FROM)
+      DRAWTO(PX!TO1, PY!TO1)
+   $)
+$)
+
+AND CUBES() BE
+$( LET EDGES, N = VEC 11, 0
+   LET A, B = PICK(360), PICK(360)
+   LET DA, DB = 7+PICK(14), 7+PICK(14)
+   FOR I = 0 TO 7 DO                    // an edge joins two corners whose
+   $( LET BIT = 1                       // numbers differ in one bit
+      UNTIL BIT>4 DO
+      $( IF (I&BIT)=0 DO $( EDGES!N := I + ((I+BIT)<<3); N := N+1 $)
+         BIT := BIT<<1
+      $)
+   $)
+   FOR I = 11 TO 1 BY -1 DO             // the order in which they come
+   $( LET J, T = PICK(I+1), EDGES!I
+      EDGES!I := EDGES!J
+      EDGES!J := T
+   $)
+   FOR ROW = 0 TO CROWS-1 DO
+      FOR COL = 0 TO CCOLS-1 DO
+         CUBE(116 + COL*CSIDE, 660 - ROW*CSIDE, A + ROW*DA, B + COL*DB,
+              EDGES, 1 + (ROW+COL)*11/(CROWS+CCOLS-2))
+$)
