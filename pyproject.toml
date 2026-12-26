@@ -23,6 +23,7 @@ pixel = ["pygame>=2.5"]                # optional pixel render backend (spec §8
 
 [project.scripts]
 eleven13 = "pdp11.main:main"           # CLI entry point: `eleven13 --machine 11/70`
+tek4010 = "pdp11.tek4010_window:main"  # a Tektronix 4010 for any program on a serial line
 
 [tool.uv]
 package = true                         # build+install the project itself, so the

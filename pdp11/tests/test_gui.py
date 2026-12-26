@@ -1,9 +1,9 @@
 """Headless tests for the optional tkinter GUI front end (pdp11/gui.py).
 
 The sandbox/CI has no display and often no libtk, so everything here avoids
-instantiating tk.Tk(): the instructions text and the TkGuiBackend queue logic
-are pure Python and fully testable; run_gui() itself is only exercised via
-its missing-tkinter error path when tkinter is unavailable.
+instantiating tk.Tk(): the instructions text and the setups are pure Python and
+fully testable; run_gui() itself is only exercised via its missing-tkinter
+error path when tkinter is unavailable.
 """
 
 from __future__ import annotations
@@ -13,14 +13,19 @@ import pytest
 from pdp11.config.profiles import PROFILES
 from pdp11.gui import (
     ODT_HELP,
-    TkGuiBackend,
+    READY_MADE,
+    Setup,
     add_recent,
+    guess_media,
     gui_available,
     instructions_for,
     load_recent,
-    setup_to_argv,
+    load_setup,
+    prepare,
+    save_setup,
+    setup_from,
 )
-from pdp11.main import build_arg_parser, main
+from pdp11.main import build_arg_parser, main, parse_arguments
 
 
 def _args(*extra: str):
@@ -32,68 +37,85 @@ def test_gui_flag_parses_and_defaults_off() -> None:
     assert _args("--gui").gui is True
 
 
-def test_gui_alone_needs_no_machine_flag() -> None:
+def test_no_options_open_the_start_window() -> None:
+    assert parse_arguments([]).gui is True
     args = build_arg_parser().parse_args(["--gui"])
     assert args.gui is True and args.machine is None
-    # but without --gui the machine is still mandatory (spec §4.1: no default)
+    # but with other options the machine is mandatory (spec §4.1: no default)
     with pytest.raises(SystemExit):
-        main([])
+        main(["--boot", "rk"])
 
 
-def test_setup_to_argv_maps_every_form_field() -> None:
-    argv = setup_to_argv(
-        machine="11/03", memory="0o40000",
-        disks=["a.img", "b.img"], rks=["rk.img"], rls=["rl.img"], rps=["rp.img"],
-        tapes=["t.tap"], tus=["u.tap"],
-        paper_tapes=["p.pt"],
-        bootrom="rom.bin", boot="rk", throttle=True, debug=True, vt11=True,
-        save="s.json", restore="r.json",
-        powerfail=(True, "0o100000"), powerrestore=(False, ""))
-    args = build_arg_parser().parse_args(argv)
-    assert args.machine == "11/03" and args.gui is True
-    assert args.memory == 0o40000
-    assert args.disk == ["a.img", "b.img"] and args.rl == ["rl.img"]
-    assert args.rp == ["rp.img"]
-    assert args.rk == ["rk.img"] and args.boot == "rk"
-    assert args.tape == ["t.tap"] and args.tu == ["u.tap"] and args.papertape == ["p.pt"]
-    assert args.bootrom == "rom.bin" and args.throttle and args.debug and args.vt11
+FULL = Setup(
+    "11/03", memory="40000",
+    media=[("disk", "a.img"), ("rk", "rk.img"), ("disk", "b.img"), ("rl", "rl.img"),
+           ("rp", "rp.img"), ("tape", "t.tap"), ("tu", "u.tap"), ("papertape", "p.pt")],
+    boot="rk", console="vt52", second_4010=True, baud="1200", engine="python", bootrom="rom.bin",
+    switches="173030", save="s.json", restore="r.json", powerfail="1000", powerrestore="2000",
+    throttle=True, debug=True, vt11=True, more="--config 'my file.json'")
+
+
+def test_a_setup_is_a_command_line() -> None:
+    args = build_arg_parser().parse_args(FULL.argv())
+    assert args.machine == "11/03" and args.memory == 0o40000 and args.switches == 0o173030
+    assert args.disk == ["a.img", "b.img"] and args.rk == ["rk.img"] and args.rl == ["rl.img"]
+    assert args.rp == ["rp.img"] and args.tape == ["t.tap"] and args.tu == ["u.tap"]
+    assert args.papertape == ["p.pt"] and args.boot == "rk" and args.bootrom == "rom.bin"
+    assert args.console == "vt52" and args.line2 == "4010" and args.baud == 1200
+    assert args.engine == "python" and args.config == "my file.json"
     assert args.save == "s.json" and args.restore == "r.json"
-    assert args.powerfail == "0o100000" and args.powerrestore is None
+    assert args.powerfail == "1000" and args.powerrestore == "2000"
+    assert args.throttle and args.debug and args.vt11
 
 
-def test_setup_to_argv_omits_unset_fields() -> None:
-    argv = setup_to_argv(machine="11/20", powerfail=(True, ""), powerrestore=(False, "0o200000"))
-    args = build_arg_parser().parse_args(argv)
-    assert args.boot is None and args.rk is None
-    assert args.disk is None and args.memory is None and args.save is None
-    assert args.throttle is False and args.debug is False and args.vt11 is False
-    assert args.powerfail == "0o100000"      # flag without value -> const default
-    assert args.powerrestore is None
+def test_an_empty_setup_leaves_everything_as_usual() -> None:
+    assert Setup().argv() == ["--machine", "11/03", "--console", "vt100", "--engine", "auto"]
+    assert "--line2" not in Setup(console="4010", second_4010=True).argv()
+
+
+def test_options_beside_gui_fill_the_form() -> None:
+    args = build_arg_parser().parse_args(FULL.argv())
+    again = build_arg_parser().parse_args(setup_from(args).argv())
+    assert again == args
+
+
+def test_the_last_setup_is_remembered(tmp_path) -> None:
+    path = str(tmp_path / "setup.json")
+    assert load_setup(path) is None
+    save_setup(FULL, path)
+    assert load_setup(path) == FULL
+    for damaged in ("{", "[]", '{"machine": "11/99"}', '{"media": 3}', '{"memory": 3}',
+                    '{"color": "red"}'):
+        (tmp_path / "setup.json").write_text(damaged)
+        assert load_setup(path) is None, damaged
+
+
+@pytest.mark.parametrize(("name", "size", "kind"), [
+    ("system.dsk", 256256, "disk"), ("RTV4RK.00", 1665024, "rk"), ("RTV5RL.01", 2275328, "rl"),
+    ("a.rl02", 10, "rl"), ("a.dsk", 10485760, "rl"), ("a.dsk", 174423040, "rp"),
+    ("A.TAP", 10, "tape"), ("a.pt", 10, "papertape")])
+def test_the_kind_of_an_image(tmp_path, name: str, size: int, kind: str) -> None:
+    with open(tmp_path / name, "wb") as file:
+        file.truncate(size)
+    assert guess_media(str(tmp_path / name)) == kind
+
+
+@pytest.mark.parametrize("system", READY_MADE, ids=lambda system: system.name)
+def test_ready_made_systems(tmp_path, system) -> None:
+    setup = prepare(system, tmp_path / "disks")
+    args = parse_arguments(setup.argv())
+    assert args.boot in {option for option, _ in setup.media}
+    assert {path for _, path in setup.media} == \
+        {str(tmp_path / "disks" / name) for name in system.originals}
+    written = tmp_path / "disks" / next(iter(system.originals))
+    written.write_bytes(b"mine")
+    prepare(system, tmp_path / "disks")
+    assert written.read_bytes() == b"mine"           # a disk that is there already is kept
 
 
 def test_module_imports_headless() -> None:
     import pdp11.gui as gui  # noqa: F401 — import must not require tkinter/display
     assert isinstance(gui_available(), bool)
-
-
-def test_gui_backend_queue_roundtrip() -> None:
-    be = TkGuiBackend()
-    assert be.getch() is None                       # non-blocking, nothing pending
-    be.push_input(b"1000/\r")
-    got = [be.getch() for _ in range(6)]
-    assert bytes(got) == b"1000/\r"
-    assert be.getch() is None
-    be.putch(ord("A"))
-    be.putch(0o202)                                 # masked to 7 bits (§8)
-    assert be.drain_output() == [ord("A"), 0o002]
-    assert be.drain_output() == []                  # drained
-    assert be.at_eof() is False
-    be.push_input(b"Q\r")
-    be.close()
-    assert be.at_eof() is False                     # closed but input queue not drained
-    while be.getch() is not None:
-        pass
-    assert be.at_eof() is True                       # closed + queue empty
 
 
 def test_gui_without_tkinter_fails_with_actionable_message() -> None:
@@ -109,12 +131,11 @@ def test_instructions_cover_every_profile(key: str) -> None:
     args.machine = key
     text = instructions_for(PROFILES[key], args)
     assert f"PDP-{key}" in text
-    assert "QUICK START" in text
     assert "ODT" in text and "@" in text
     for cmd in ("<addr>/", "G [addr]", "Q"):
         assert cmd in text
-    assert "BREAK" in text and "Quit" in text
-    assert "docs/user-manual.md" in text and "DESIGN.md" in text
+    assert "BREAK" in text
+    assert "docs/user-manual.md" in text
     # per-machine power-on PC appears in the boot section
     expected_pc = "000000" if key == "11/20" else "173000"
     assert expected_pc in text
@@ -137,7 +158,7 @@ def test_instructions_list_attached_media_and_flags() -> None:
 
 def test_odt_help_matches_front_panel_commands() -> None:
     # the cheat sheet must stay in sync with pdp11/control/front_panel.py
-    for token in ("<addr>/", "<addr>\\", "G [addr]", "Q"):
+    for token in ("<addr>/", "<addr>\\", "G [addr]", "P ", "Q"):
         assert token in ODT_HELP
 
 

@@ -7,7 +7,7 @@
 #                extras in M8, the milestone §18.1 allowed it from. The RT-11
 #                boots (marked slow) run in the gates job only.
 #   pascal     — builds the Free Pascal port on Linux and macOS and compares it
-#                with the Python version (pdp11/tests/test_pascal_port.py)
+#                with the Python version (pdp11/tests/test_pascal_port.py); on macOS also tries the windows
 name: CI
 
 on:
@@ -72,3 +72,22 @@ jobs:
         run: make -C pascal all test-tools
       - name: Compare with the Python version
         run: uv sync --extra dev && uv run pytest pdp11/tests/test_pascal_port.py
+      - name: Windows and pseudo-terminals (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 5
+        run: uv run pytest -v -rs -o faulthandler_timeout=100 pdp11/tests/test_session.py pdp11/tests/test_tek4010.py pdp11/tests/test_windows.py
+      - name: Eleven13.app opens the start window (macOS)
+        if: runner.os == 'macOS'
+        timeout-minutes: 3
+        run: |
+          open Eleven13.app
+          sleep 20
+          cat ~/Library/Logs/eleven13.log
+          pgrep -fl bin/eleven13
+          screencapture -x start.png || true
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'macOS'
+        with:
+          name: start-window
+          path: start.png
+          if-no-files-found: ignore

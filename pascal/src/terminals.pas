@@ -126,6 +126,7 @@ const
 var
   SavedMode: Termios;
   ModeSaved: boolean;
+  Disconnected: boolean = false;       { the other end of the terminal has gone }
 
 procedure RestoreMode;
 begin
@@ -140,6 +141,13 @@ begin
   fpExit(128 + Signal);
 end;
 
+{ Only take note of it, so that the machine stops in the normal way and its snapshot is
+  written. macOS sends this signal when a terminal closes, Linux mostly lets reads end. }
+procedure NoteHangUp(Signal: cint); cdecl;
+begin
+  Disconnected := true;
+end;
+
 procedure SetRawMode;
 var
   Mode: Termios;
@@ -148,7 +156,7 @@ begin
     exit;
   ModeSaved := true;
   fpSignal(SIGTERM, @EndedBySignal);
-  fpSignal(SIGHUP, @EndedBySignal);
+  fpSignal(SIGHUP, @NoteHangUp);
   fpSignal(SIGINT, @EndedBySignal);
   Mode := SavedMode;
   CFMakeRaw(Mode);
@@ -179,6 +187,8 @@ var
   Count, i: integer;
   Status: longint;
 begin
+  if Disconnected then
+    FEof := true;
   if FEof or (FCount > high(FInput) - high(Buffer)) then
     exit;
   fpFD_ZERO(Ready);

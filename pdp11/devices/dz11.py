@@ -66,7 +66,6 @@ RBUF_RLINE_SHIFT = 8
 RBUF_VALID = 0o100000
 
 VECTOR_RX = 0o000300
-VECTOR_TX = 0o000304
 BR_LEVEL_UNIBUS = 5
 BR_LEVEL_QBUS = 4        # BIRQ4 on Q-Bus (E11 default; flagged §22.4)
 
@@ -86,11 +85,14 @@ class DZ11(BusDevice):
     name = "DZ11"
 
     def __init__(self, clock: SystemClock, terminal: TerminalFrontend | None = None,
-                 base: int = DZ11_BASE, br_level: int = BR_LEVEL_UNIBUS) -> None:
+                 base: int = DZ11_BASE, br_level: int = BR_LEVEL_UNIBUS,
+                 vector: int = VECTOR_RX) -> None:
         self._clock = clock
         self._terminal = terminal
         self.base = base
         self.br_level = br_level
+        self._vector_rx = vector
+        self._vector_tx = vector + 4
         self.csr = CSR_TRDY
         self.rbuf = 0
         self.lpr = 0
@@ -118,7 +120,7 @@ class DZ11(BusDevice):
             if b is not None:
                 self._silo.append((b & RBUF_CHAR) | RBUF_VALID)   # line 0
                 self.csr |= CSR_RDONE
-                self.rearm_interrupt(VECTOR_RX)
+                self.rearm_interrupt(self._vector_rx)
                 if len(self._silo) >= SILO_ALARM and self.csr & CSR_SAE:
                     self.csr |= CSR_SA
         self._clock.schedule(INPUT_POLL_CYCLES, self._scan)
@@ -130,7 +132,7 @@ class DZ11(BusDevice):
         if line == 0 and self._terminal is not None:
             self._terminal.write(byte)
         self.csr |= CSR_TRDY
-        self.rearm_interrupt(VECTOR_TX)
+        self.rearm_interrupt(self._vector_tx)
         _log.debug("DZ11 tx line %d byte %o complete", line, byte)
 
     # -- register window -------------------------------------------------------
@@ -198,9 +200,9 @@ class DZ11(BusDevice):
         requests = []
         if (self.csr & CSR_RIE) and (
                 (self.csr & CSR_SAE and self.csr & CSR_SA) or (self.csr & CSR_RDONE)):
-            requests.append((VECTOR_RX, self.br_level))
+            requests.append((self._vector_rx, self.br_level))
         if (self.csr & CSR_TIE) and (self.csr & CSR_TRDY):
-            requests.append((VECTOR_TX, self.br_level))
+            requests.append((self._vector_tx, self.br_level))
         return requests
 
     def interrupt_pending(self) -> tuple[int, int] | None:

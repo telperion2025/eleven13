@@ -144,11 +144,15 @@ gates, custom TRACE (level 5) the fetch/decode path (spec §18.3).
 | `pdp11/devices/dl11.py` | console DL11 | done (M2); other devices stubbed to their milestones |
 | `pdp11/control/front_panel.py`, `rom_loader.py` | ODT + boot PROMs | done (M2); **debugger done (M7)**; snapshot stub (M8) |
 | `pdp11/control/debugger.py` | extended debugger + §14 counters + §18.3 dump | **done (M7)** |
-| `pdp11/graphics/` | terminal interfaces | ConsoleTerminal + StdioBackend (M2); **VT100/VT52 + LA36 done (M7)**; curses/pixel backends post-v1 |
+| `pdp11/graphics/` | terminal interfaces | ConsoleTerminal + StdioBackend (M2); **VT100, VT52, LA36 and Tektronix 4010 done**; curses/pixel backends post-v1 |
 | `pdp11/main.py` | CLI + assembly + run loop | done (M2); **`--gui` hook** |
-| `pdp11/gui.py` | optional tkinter GUI (console pane + instructions panel, §8 tkinter surface) | **done** — headless-tested, lazy tkinter import |
+| `pdp11/gui.py` | the start window: ready-made systems, or a machine with its media and terminals | done — tested without a screen, tkinter is imported late |
+| `pdp11/session.py` | the emulator as a child process, Python or Pascal, and the windows of its terminals | done |
+| `pdp11/serial_line.py` | the pseudo-terminals between them | done |
+| `pdp11/vt100_window.py` | the window of a VT100 or VT52 | done — the terminal itself is `graphics/vt100.py` |
+| `pdp11/tek4010_window.py` | the window of a Tektronix 4010; also the `tek4010` command | done — the terminal itself is `graphics/tek4010.py` |
 | `pdp11/devices/` | DL11…KW11-P | DL11, KW11-L, RK11/RK05 (M2/M3), DZ11, RX11 (M4), **RH70+RP06/RP07 (M5)** done; rest stubbed to their milestones |
-| `pdp11/graphics/` | terminals + render backends | StdioBackend (M2); **vt100.py/la36.py frontends done (M7)**; curses/pixel post-v1 |
+| `pdp11/graphics/` | terminals + render backends | StdioBackend (M2); **vt100.py, tek4010.py, la36.py done**; curses/pixel post-v1 |
 | `pdp11/control/` | ODT, debugger, snapshots, ROM loader | ODT+ROM loader (M2), debugger (M7), **snapshots (M8)** done |
 | `pdp11/disk_images/` | SIMH-compatible containers | RK05/RX01 raw (M3), RP06/RP07 (M5); **`.tap`/`PtImage` + simh_compat exporters (M8)**; SIMH cross-read of operator-supplied images §22.1 |
 | `pdp11/tests/` | skeleton + golden + device/diagnostic suites | 205 tests green through M7 (`test_vt100.py`, `test_la36.py`, `test_debugger.py`, `machine_diagnostics.py` §11.1 harness) |

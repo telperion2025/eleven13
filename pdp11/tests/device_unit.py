@@ -33,7 +33,6 @@ from pdp11.devices.dl11 import (
     IE,
     INPUT_POLL_CYCLES,
     VECTOR_RX,
-    VECTOR_TX,
 )
 from pdp11.disk_images.container import RK05_SECTOR, open_rk05, open_rx01, rk05_sector_address
 from pdp11.graphics.render_backend import RenderBackend
@@ -86,7 +85,7 @@ def test_dl11_transmit_path_and_interrupt():
     drain(clock, 0o1000 + 1)                             # TX_CYCLES later...
     assert backend.output == [ord("A")]                  # ...byte emitted...
     assert dl.read_word(4) & DONE                        # ...DONE set...
-    assert dl.interrupt_pending() == (VECTOR_TX, BR_LEVEL)   # ...and BR4/064 pending
+    assert dl.interrupt_pending() == (0o64, BR_LEVEL)   # ...and BR4/064 pending
 
 
 def test_dl11_receive_path_and_interrupt():
@@ -440,7 +439,7 @@ def test_dz11_transmit_path_and_tx_vector():
     drain(clock, dz11.TX_CYCLES + 1)
     assert backend.output == [ord("Z")]                    # emitted on line 0
     assert dz.read_word(0) & dz11.CSR_TRDY
-    assert dz.interrupt_pending() == (dz11.VECTOR_TX, dz11.BR_LEVEL_QBUS)   # 0o304
+    assert dz.interrupt_pending() == (0o304, dz11.BR_LEVEL_QBUS)   # 0o304
 
 
 def test_dz11_byte_access_and_serialize():

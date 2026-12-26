@@ -1,250 +1,218 @@
-"""
-VT100/VT52 frontend tests (spec §8, M7): the escape-sequence state machine
-(cursor control, AVO 24-line scroll, ANSI/VT52 modes, 7-bit contract) and
-the TerminalFrontend wiring over a RenderBackend.
-"""
+"""The VT100 and VT52 without their window (graphics/vt100.py), and the keys of the window."""
 
 from __future__ import annotations
 
-from pdp11.graphics.render_backend import RenderBackend
+import pytest
+
 from pdp11.graphics.vt100 import (
-    BEL,
-    COLS,
-    CR,
-    ESC,
-    LF,
+    BLINK,
+    BOLD,
+    REVERSE,
     ROWS,
+    SINGLE,
+    TALL_BOTTOM,
+    TALL_TOP,
+    UNDERLINE,
     VT100,
-    VT52Frontend,
-    VT100Frontend,
 )
+from pdp11.vt100_window import keypad_key
 
 
-class FakeBackend(RenderBackend):
-    def __init__(self, input_bytes: bytes = b"") -> None:
-        self.input = bytearray(input_bytes)
-        self.output: list[int] = []
+class Terminal(VT100):
+    """A VT100 that keeps what it sends"""
 
-    def getch(self) -> int | None:
-        return self.input.pop(0) if self.input else None
+    def __init__(self, vt52: bool = False) -> None:
+        self.sent = b""
+        super().__init__(self.keep, vt52)
 
-    def putch(self, byte: int) -> None:
-        self.output.append(byte)
+    def keep(self, data: bytes) -> None:
+        self.sent += data
 
-    def flush(self) -> None:
-        pass
+    def show(self, text: str) -> Terminal:
+        for character in text:
+            self.feed(ord(character))
+        return self
 
-    def text(self) -> str:
-        return "".join(chr(b) for b in self.output)
-
-
-def feed_str(term: VT100, s: str) -> None:
-    for ch in s:
-        term.feed(ord(ch))
+    @property
+    def at(self) -> tuple[int, int]:
+        return self.cursor.row, self.cursor.column
 
 
-def feed_bytes(term: VT100, *bs: int) -> None:
-    for b in bs:
-        term.feed(b)
+def screen(*lines: str) -> list[str]:
+    return [*lines, *[""] * (ROWS - len(lines))]
 
 
-def csi(term: VT100, seq: str) -> None:
-    """Feed ESC [ <seq> as a CSI sequence."""
-    term.feed(ESC)
-    term.feed(0o133)
-    for ch in seq:
-        term.feed(ord(ch))
+# -- text and scrolling --------------------------------------------------------------
+
+def test_text_and_control_characters() -> None:
+    terminal = Terminal().show("ONE\r\nTWO\b\bX\tY\7\0\x7f")
+    assert terminal.text() == screen("ONE", "TXO     Y")
+    assert terminal.bells == 1
+    assert terminal.changed == set(range(ROWS))        # nobody has drawn it yet
 
 
-# -- plain text and cursor basics -------------------------------------------------
-
-def test_plain_text_and_crlf():
-    t = VT100()
-    for ch in "HELLO":
-        assert t.feed(ord(ch)) == ord(ch)       # printables forwarded to the host
-    t.feed(CR)
-    t.feed(LF)
-    feed_str(t, "WORLD")
-    assert t.line(0) == "HELLO"
-    assert t.line(1) == "WORLD"
-    assert (t.row, t.col) == (1, 5)
-    assert len(t.text().split("\n")) == ROWS    # AVO 24-line screen (§8)
+def test_a_line_that_is_full_continues_when_the_next_character_comes() -> None:
+    terminal = Terminal().show("A" * 80)
+    assert terminal.at == (0, 79)
+    terminal.show("\r\nB")                              # so this is not an empty line
+    assert terminal.text()[:2] == ["A" * 80, "B"]
+    terminal.show("\033[1;80HCD")
+    assert terminal.text()[:2] == ["A" * 79 + "C", "D"]
+    terminal.show("\033[?7l\033[1;80HEF")
+    assert terminal.text()[:2] == ["A" * 79 + "F", "D"]
 
 
-def test_scroll_at_bottom():
-    t = VT100()
-    feed_str(t, "TOP")
-    for _ in range(ROWS):                        # one LF per line: 24th scrolls
-        t.feed(LF)
-    assert t.scrolls == 1
-    assert t.line(0) == ""                       # TOP scrolled off
-    assert (t.row, t.col) == (ROWS - 1, 3)       # LF does not reset the column
+def test_the_screen_scrolls_at_the_bottom() -> None:
+    terminal = Terminal().show("\r\n".join(str(n) for n in range(30)))
+    assert terminal.text() == [str(n) for n in range(6, 30)]
 
 
-def test_immediate_wrap_at_col_80():
-    t = VT100()
-    for _ in range(COLS):
-        t.feed(ord("a"))
-    assert (t.row, t.col) == (0, COLS)
-    t.feed(ord("b"))                             # printable at col 80 wraps first
-    assert (t.row, t.col) == (1, 1)
-    assert t.line(1) == "b"
+def test_a_scrolling_region() -> None:
+    terminal = Terminal().show("\r\n".join("ABCDEFGH")).show("\033[3;5r")
+    assert terminal.at == (0, 0)
+    terminal.show("\033[5;1H\n")
+    assert terminal.text()[:8] == ["A", "B", "D", "E", "", "F", "G", "H"]
+    terminal.show("\033[3;1H\033M")
+    assert terminal.text()[:8] == ["A", "B", "", "D", "E", "F", "G", "H"]
+    terminal.show("\033[?6h")                           # rows count from the region
+    assert terminal.at == (2, 0)
+    terminal.show("\033[9;4H\033[6n")
+    assert terminal.at == (4, 3) and terminal.sent == b"\033[3;4R"
+    terminal.show("\033[?6l\033[4;1H\033[9A")
+    assert terminal.at == (2, 0)                        # the region's edge stops it
+    terminal.show("\033[24;1H\n")
+    assert terminal.at == (23, 0) and terminal.text()[0] == "A"
 
 
-def test_backspace_tab_bel():
-    t = VT100()
-    feed_str(t, "AB")
-    t.feed(0o010)                                # BS
-    assert t.col == 1
-    t.feed(0o011)                                # HT -> next 8-col stop
-    assert t.col == 8
-    assert t.feed(BEL) == BEL and t.bells == 1   # BEL forwarded (the beep)
+# -- control sequences -----------------------------------------------------------------
+
+def test_moving_the_cursor() -> None:
+    terminal = Terminal()
+    for sequence, at in (("\033[5;10H", (4, 9)), ("\033[2A", (2, 9)), ("\033[B", (3, 9)),
+                         ("\033[0C", (3, 10)), ("\033[4D", (3, 6)), ("\033[99;99f", (23, 79)),
+                         ("\033[H", (0, 0)), ("\033[;7H", (0, 6)), ("\033D", (1, 6)),
+                         ("\033E", (2, 0)), ("\033M", (1, 0))):
+        assert terminal.show(sequence).at == at, repr(sequence)
 
 
-def test_seven_bit_mask():
-    t = VT100()
-    t.feed(0o301)                                # >7 bits: masked to 0o101 'A' (§8)
-    assert t.screen[0][0] == ord("A")
+@pytest.mark.parametrize(("sequence", "lines"), [
+    ("\033[K", ["AAAA", "BB", "CCCC"]),
+    ("\033[1K", ["AAAA", "   B", "CCCC"]),
+    ("\033[2K", ["AAAA", "", "CCCC"]),
+    ("\033[J", ["AAAA", "BB", ""]),
+    ("\033[1J", ["", "   B", "CCCC"]),
+    ("\033[2J", ["", "", ""]),
+])
+def test_erasing(sequence: str, lines: list[str]) -> None:
+    terminal = Terminal().show("AAAA\r\nBBBB\r\nCCCC\033[2;3H" + sequence)
+    assert terminal.text()[:3] == lines
+    assert terminal.at == (1, 2)
 
 
-# -- CSI sequences (ANSI mode) ------------------------------------------------------
-
-def test_csi_cursor_position_and_moves():
-    t = VT100()
-    csi(t, "2;5H")                               # row 2, col 5 (1-based)
-    assert (t.row, t.col) == (1, 4)
-    t.feed(ord("X"))
-    assert t.screen[1][4] == ord("X")
-    assert t.col == 5                            # the X advanced the cursor
-    csi(t, "2B")
-    assert t.row == 3
-    csi(t, "3C")
-    assert t.col == 8
-    csi(t, "A")
-    assert t.row == 2
-    csi(t, "D")
-    assert t.col == 7
-    csi(t, "10;20f")                             # 'f' == 'H'
-    assert (t.row, t.col) == (9, 19)
+def test_attributes() -> None:
+    terminal = Terminal().show("\033[1;4mA\033[5;7mB\033[mC\033[7mD")
+    assert terminal.rows[0][:5] == [("A", BOLD | UNDERLINE),
+                                    ("B", BOLD | UNDERLINE | BLINK | REVERSE),
+                                    ("C", 0), ("D", REVERSE), (" ", 0)]
 
 
-def test_csi_erase_display_and_line():
-    t = VT100()
-    feed_str(t, "abcdef")
-    csi(t, "K")                                  # mode 0: cursor -> end of line
-    assert t.line(0) == "abcdef"                 # cursor at col 6: nothing erased
-    t.col = 2
-    csi(t, "1K")                                 # mode 1: start -> cursor
-    assert t.line(0) == "   def"
-    csi(t, "2K")                                 # whole line
-    assert t.line(0) == ""
-    feed_str(t, "junk")
-    csi(t, "2J")                                 # erase entire display
-    assert t.text() == "\n".join([""] * ROWS)
+def test_saving_the_cursor() -> None:
+    terminal = Terminal().show("\033[4;5H\033[1m\033(0\0337\033[H\033[m\033(BA\0338q")
+    assert terminal.at == (3, 5) and terminal.rows[3][4] == ("─", BOLD)
 
 
-def test_sgr_and_charset_consumed():
-    t = VT100()
-    csi(t, "1;31m")                              # SGR: consumed, no rendition (R5)
-    feed_bytes(t, ESC, 0o050, ord("0"))          # ESC ( 0: graphics charset ignored (R5)
-    t.feed(ord("Q"))
-    assert t.line(0) == "Q"
+def test_line_drawing() -> None:
+    terminal = Terminal().show("\033(0lqk\033(B\016lqk\017 \033)0\016x\017x")
+    assert terminal.text()[0] == "┌─┐lqk │x"
 
 
-def test_esc_save_restore_ris():
-    t = VT100()
-    feed_str(t, "ab")
-    feed_bytes(t, ESC, 0o067)                    # ESC 7 save cursor
-    feed_bytes(t, CR, LF)
-    feed_bytes(t, ESC, 0o070)                    # ESC 8 restore cursor
-    assert (t.row, t.col) == (0, 2)
-    feed_bytes(t, ESC, 0o143)                    # ESC c RIS
-    assert (t.row, t.col) == (0, 0) and t.ansi is True
+def test_control_characters_act_inside_a_sequence() -> None:
+    terminal = Terminal().show("ABC\033[1\r;3\nHX")
+    assert terminal.text()[:2] == ["ABX", ""]
+    assert Terminal().show("\033[3\033[2CX").text()[0] == "  X"          # a new one begins
+    assert Terminal().show("\033[3\030X").text()[0] == "▒X"               # cancelled
 
 
-# -- VT52 reduced variant -------------------------------------------------------------
-
-def test_vt52_mode_switch_and_sequences():
-    t = VT100(vt52=True)
-    assert t.ansi is False
-    feed_bytes(t, ESC, 0o076)                    # ESC > -> ANSI
-    assert t.ansi is True
-    feed_bytes(t, ESC, 0o074)                    # ESC < -> VT52
-    assert t.ansi is False
-    feed_bytes(t, ESC, 0o102)                    # ESC B cursor down
-    feed_bytes(t, ESC, 0o103)                    # ESC C cursor right
-    assert (t.row, t.col) == (1, 1)
-    feed_bytes(t, ESC, 0o110)                    # ESC H home
-    assert (t.row, t.col) == (0, 0)
-    feed_bytes(t, ESC, 0o131, 0o040 + 2, 0o040 + 5)   # ESC Y <row+040> <col+040>
-    assert (t.row, t.col) == (2, 5)
-    t.feed(ord("Z"))
-    assert t.line(2) == "     Z"
-    feed_bytes(t, ESC, 0o132)                    # ESC Z identify: flag only (§22.4)
-    assert t.identified is True
+def test_what_it_does_not_know_is_not_shown() -> None:
+    text = "\033[?4h\033[?99l\033[3q\033[5i\033[>c\033[1:2m\033[ q\033#9\033(Z\033%G\033[4hA"
+    assert Terminal().show(text).text()[0] == "A"
 
 
-# -- frontends over a RenderBackend ---------------------------------------------------
-
-def test_vt100_frontend_forwards_printables_only():
-    be = FakeBackend()
-    fe = VT100Frontend(be)
-    fe.write(ord("A"))
-    csi_bytes = bytes([ESC, 0o133, ord("5"), 0o156])   # CSI 5 n (DSR): consumed, not forwarded
-    for b in csi_bytes:
-        fe.write(b)
-    fe.write(ord("B"))
-    assert be.text() == "AB"                     # only printables reached the host
-    assert fe.term.line(0) == "AB"
+def test_tabs() -> None:
+    terminal = Terminal().show("\033[3g\033[1;5H\033H\r\tA\t")
+    assert terminal.text()[0] == "    A" and terminal.at == (0, 79)
 
 
-def test_frontend_input_queue_and_break():
-    be = FakeBackend(bytes([ord("x"), 0o003, ord("y"), 0o301]))  # 0o301 dropped (>7-bit, §8)
-    fe = VT52Frontend(be)
-    assert fe.name == "vt52" and fe.term.ansi is False
-    assert fe.read() == ord("x")
-    assert fe.break_pending() is True            # BREAK byte consumed (§13)
-    assert fe.read() == ord("y")
-    assert fe.read() is None                     # 0o301 was dropped with a debug log
-    assert fe.at_eof() is False
+def test_modes() -> None:
+    terminal = Terminal().show("\033[20hA\nB\033[?5h")
+    assert terminal.text()[:2] == ["A", "B"] and terminal.reverse_screen
+    terminal.key(0o15)
+    assert terminal.sent == b"\r\n"
+    terminal.show("\033[?3h")
+    assert terminal.columns == 132 and terminal.text() == screen()
+    terminal.show("\033[1;132HX\033c")
+    assert terminal.columns == 80 and not terminal.newline and not terminal.reverse_screen
 
 
-def test_frontend_eof():
-    class EofBackend(FakeBackend):
-        def at_eof(self) -> bool:
-            return True
-
-    fe = VT100Frontend(EofBackend(b""))
-    assert fe.read() is None and fe.at_eof() is True
-
-
-# -- parser edge cases (DEC VT100 parser: C0 controls execute inside ESC/CSI) ---------
+def test_large_characters() -> None:
+    terminal = Terminal().show("A" * 80 + "\r\033#3B\r\n\033#4\033[99C")
+    assert terminal.shapes[:3] == [TALL_TOP, TALL_BOTTOM, SINGLE]
+    assert terminal.text()[0] == "B" + "A" * 39 and terminal.at == (1, 39)
+    terminal.show("\033[2J")
+    assert terminal.shapes[0] == SINGLE
 
 
-def test_c0_control_executes_inside_csi():
-    t = VT100()
-    feed_str(t, "AB")
-    feed_bytes(t, ESC, 0o133, ord("2"), BEL, 0o112)   # CSI 2 <BEL> J
-    assert t.bells == 1                                 # BEL executed immediately...
-    assert t.line(0) == ""                              # ...and the CSI still completed
+# -- the keyboard and the answers ----------------------------------------------------------
+
+def test_answers() -> None:
+    terminal = Terminal().show("\033[c\033Z\033[5n\033[3;4H\033[6n")
+    assert terminal.sent == b"\033[?1;2c" * 2 + b"\033[0n\033[3;4R"
 
 
-def test_lf_inside_csi_executes_and_sequence_completes():
-    t = VT100()
-    feed_bytes(t, ESC, 0o133, ord("1"), ord("0"), LF, 0o110)  # CSI 10 <LF> H
-    assert t.row == 9                                   # LF moved to row 1, then CSI 10 H fired
+def test_keys_in_their_modes() -> None:
+    def press(modes: str, vt52: bool = False) -> bytes:
+        terminal = Terminal(vt52).show(modes)
+        terminal.arrow("up")
+        for name in ("pf1", "7", "enter"):
+            terminal.keypad(name)
+        return terminal.sent
+
+    assert press("") == b"\033[A\033OP7\r"
+    assert press("\033[?1h\033=") == b"\033OA\033OP\033Ow\033OM"
+    assert press("\033=\033>") == b"\033[A\033OP7\r"
+    assert press("\033[?2l") == b"\033A\033P7\r"
+    assert press("\033[?2l\033=") == press("\033=", vt52=True) == b"\033A\033P\033?w\033?M"
 
 
-def test_esc_aborts_pending_csi():
-    t = VT100()
-    feed_str(t, "AB")
-    feed_bytes(t, ESC, 0o133, ord("1"), ESC, 0o133, ord("2"), 0o112)  # CSI 1 aborted; CSI 2 J
-    assert t.line(0) == ""
+def test_vt52() -> None:
+    terminal = Terminal().show("\033[?2l\033Y%*A\033AB\033D\033D\033DC\033HD\033Z")
+    assert terminal.text()[:6] == ["D", "", "", "", "         C B", "          A"]
+    assert terminal.sent == b"\033/Z"
+    terminal.show("\033<\033[2;2HE")
+    assert terminal.text()[1] == " E"
 
 
-def test_private_csi_sequence_consumed():
-    t = VT100()
-    feed_str(t, "XY")
-    csi(t, "?25l")                                      # private mode: consumed, no effect
-    assert (t.row, t.col) == (0, 2)
-    assert t.line(0) == "XY"
+def test_vt52_erasing_and_scrolling() -> None:
+    terminal = Terminal(vt52=True).show("AAAA\r\nBBBB\r\nCCCC\033Y!\"\033K")
+    assert terminal.text()[:3] == ["AAAA", "BB", "CCCC"]
+    terminal.show("\033J")
+    assert terminal.text() == screen("AAAA", "BB")
+    terminal.show("\033H\033I")
+    assert terminal.text() == screen("", "AAAA", "BB")
+
+
+def test_a_real_vt52_stays_one() -> None:
+    terminal = Terminal(vt52=True).show("\033Z\033<\033[H" + "A" * 90)
+    assert terminal.sent == b"\033/K"
+    assert terminal.text()[0].endswith("A") and terminal.text()[1] == ""
+
+
+def test_the_host_keys_of_the_keypad() -> None:
+    control, mac_keypad = 4, 0x20
+    assert keypad_key("F2", 0) == "pf2"
+    assert keypad_key("KP_7", 0) == keypad_key("KP_Home", 0) == "7"
+    assert keypad_key("KP_Enter", 0) == keypad_key("Return", control) == "enter"
+    assert keypad_key("5", control) == "5"
+    assert keypad_key("5", mac_keypad, mac=True) == "5"
+    for symbol, state in (("5", 0), ("Return", 0), ("a", control), ("F5", 0), ("5", mac_keypad)):
+        assert keypad_key(symbol, state, mac=False) is None
