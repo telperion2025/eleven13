@@ -13,7 +13,7 @@ cp images/RTV4RK.00 work.rk05
 pascal/build/eleven13 --machine 11/20 --rk work.rk05 --boot rk
 ```
 
-`eleven13 --help` lists the options. They are those of [the user manual](../docs/user-manual.md), without `--gui`.
+`eleven13 --help` lists the options. They are those of [the user manual](../docs/user-manual.md), without the windows (`--gui`, `--line2 4010`, `--engine`, `--baud`).
 
 The machines run RT-11, RSX-11D V6.2 and 2.11BSD. The disk images of the last two are not in this repository:
 
@@ -46,8 +46,8 @@ RT-11 looks for input in a loop instead of waiting for an interrupt, so it keeps
 
 - There is no graphical window. `--console` chooses what the text output is translated for; `raw` passes on every character, NUL and DEL included, for a terminal emulator with a window of its own. The Python version's windows can run this emulator behind them, and do so when it has been built.
 - `--line2` takes only a terminal device, not `4010`.
-- Ctrl-C reaches the PDP-11, and Ctrl-E is the BREAK key. In the Python version Ctrl-C is BREAK.
-- The monitor has `P`, answers `?` to a bad address, and waits for input.
+- Ctrl-C reaches the PDP-11, and Ctrl-E is the BREAK key. In the Python version Ctrl-C is BREAK with `--console odt` and `la36`.
+- The monitor answers `?` to a bad address.
 - The TQK11 tape controller works with the 2.11BSD driver. The Python version returns no credits to the driver, garbles the second step of the initialisation, reports data at a tape mark, and counts records and tape marks together when it skips files.
 - A TQK11 transfer to an address without memory is reported as an error.
 - The debugger names single-operand instructions correctly.

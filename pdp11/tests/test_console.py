@@ -508,12 +508,10 @@ def test_1194_mmu_on_program_path():
 
 
 def test_console_choices_wire_frontends():
-    """--console {vt100,vt52,la36,odt} selects the TerminalFrontend (§8): the
-    escape-sequence terminals of graphics/vt100.py + la36.py, or the plain
-    console. Every choice assembles and HALTs into ODT on the 11/20."""
+    """--console selects the TerminalFrontend (§8): a raw line, the LA36 or plain
+    text. Every choice assembles and HALTs into ODT on the 11/20."""
     from pdp11.main import make_terminal
-    for choice, name in (("vt100", "vt100"), ("vt52", "vt52"),
-                         ("la36", "la36"), ("odt", "console")):
+    for choice, name in (("raw", "raw"), ("la36", "la36"), ("odt", "console")):
         backend = FakeBackend(b"Q\n")
         term = make_terminal(choice, backend)
         assert term.name == name
@@ -526,14 +524,12 @@ def test_console_choices_wire_frontends():
             assert "@" in backend.text()           # ODT prompt reached the host
 
 
-def test_1103_bootstrap_via_default_vt100_frontend():
-    """Default --console vt100 (§8): the 11/03 bootstrap banner flows through
-    the VT100 state machine — printables/CR/LF are forwarded to the host, so
-    the banner text is visible on a plain backend. (Input leads with a filler
+def test_1103_bootstrap_as_text():
+    """The 11/03 bootstrap banner reaches the host. (Input leads with a filler
     byte: during RUN the DL11 input pump consumes one queued byte into RCVBUF,
     as the real console receiver would; the Q for ODT follows it.)"""
     backend = FakeBackend(b"\nQ\n")
-    rc = main(["--machine", "11/03"], backend=backend)
+    rc = main(["--machine", "11/03", "--console", "odt"], backend=backend)
     assert rc == 0
     assert "non-authentic" in backend.text()
     assert "@" in backend.text()                   # ODT prompt after HALT

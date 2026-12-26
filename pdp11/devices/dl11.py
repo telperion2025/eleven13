@@ -7,14 +7,18 @@ Registers (octal, console DL11 at 177560), PDP-11 Peripherals Handbook:
     XMTSTAT  177564  transmitter status bit 7 = DONE (ready), bit 6 = IE
     XMTBUF   177566  transmitter buffer (write starts a transmit)
 
+A machine can have more of them. The second one, --line2, is at 176500 with the
+vectors 000300 and 000304, where DEC put the first DL11 after the console.
+
 Byte access to either half of RBUF/XBUF is legal (§6.2).
 
-Interrupts: receiver vector 000060, transmitter vector 000064, both BR4.
+Interrupts: receiver vector 000060, transmitter vector 4 higher, both BR4.
 If both are pending, the receiver is reported first (documented choice;
 cross-check against SIMH per §22.4).
 
 Timing (§5.6, deterministic): the transmitter completes TX_CYCLES bus cycles
-after XMTBUF is written (scheduled event, never wall clock); input is pumped
+after XMTBUF is written (scheduled event, never wall clock), or as soon after
+that as the terminal can take the byte; input is pumped
 from the terminal every INPUT_POLL_CYCLES. Values are approximations of
 real DL11 bit times, refined against SIMH traces in M3 (§22.4).
 
@@ -45,7 +49,8 @@ DONE = 0o000200   # bit 7: transfer complete / ready
 IE = 0o000100     # bit 6: interrupt enable
 
 VECTOR_RX = 0o000060   # receiver interrupt vector
-VECTOR_TX = 0o000064   # transmitter interrupt vector
+LINE2_BASE = 0o176500
+LINE2_VECTOR = 0o000300
 BR_LEVEL = 4           # both DL11 interrupts are BR4
 
 TX_CYCLES = 0o1000         # ~512 cycles (~77 µs at 150 ns) per transmitted byte
@@ -59,10 +64,12 @@ class DL11(BusDevice):
     name = "DL11"
 
     def __init__(self, clock: SystemClock, terminal: TerminalFrontend,
-                 base: int = RCVSTAT) -> None:
+                 base: int = RCVSTAT, vector: int = VECTOR_RX) -> None:
         self._clock = clock
         self._terminal = terminal
         self.base = base
+        self._vector_rx = vector
+        self._vector_tx = vector + 4
         self.rxbuf = 0             # buffered received byte
         self.rx_done = False
         self.rx_ie = False
@@ -95,7 +102,7 @@ class DL11(BusDevice):
                 if b is not None:
                     self.rxbuf = b & 0o377
                     self.rx_done = True
-                    self.rearm_interrupt(VECTOR_RX)
+                    self.rearm_interrupt(self._vector_rx)
                     _log.debug("DL11 RX byte %o -> DONE", b)
             self._clock.schedule(INPUT_POLL_CYCLES, self._pump)
 
@@ -103,10 +110,13 @@ class DL11(BusDevice):
         """Scheduled transmit completion: emit the pending byte, set DONE.
         Bound method (not a lambda) so the event queue stays serializable
         for snapshots (§15)."""
+        if not self._terminal.ready():
+            self._clock.schedule(INPUT_POLL_CYCLES, self._tx_complete)
+            return
         byte = self._tx_byte
         self._terminal.write(byte)
         self.tx_done = True
-        self.rearm_interrupt(VECTOR_TX)
+        self.rearm_interrupt(self._vector_tx)
         _log.debug("DL11 TX byte %o complete", byte)
 
     # -- register window (offsets are byte offsets from base) ------------------
@@ -150,9 +160,9 @@ class DL11(BusDevice):
     def interrupt_requests(self) -> list[tuple[int, int]]:
         requests = []
         if self.rx_done and self.rx_ie:
-            requests.append((VECTOR_RX, BR_LEVEL))
+            requests.append((self._vector_rx, BR_LEVEL))
         if self.tx_done and self.tx_ie:
-            requests.append((VECTOR_TX, BR_LEVEL))
+            requests.append((self._vector_tx, BR_LEVEL))
         return requests
 
     def interrupt_pending(self) -> tuple[int, int] | None:

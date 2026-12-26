@@ -1,0 +1,26 @@
+#!/bin/sh
+# Starts eleven13 without a terminal window. The app has to stay in the folder of the
+# repository; drag it to the Dock to have it at hand.
+
+export PATH="$HOME/.local/bin:$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+log="$HOME/Library/Logs/eleven13.log"
+
+tell() {
+    osascript -e 'on run argv' \
+        -e 'display dialog (item 1 of argv) with title "eleven13" buttons {"OK"} default button 1' \
+        -e 'end run' "$1" >/dev/null
+    exit 1
+}
+
+cd "$(dirname "$0")/../../.." || exit 1
+[ -f pdp11/main.py ] || tell "Eleven13 has to stay in the eleven13 folder. Move it back there, and drag it to the Dock instead."
+command -v uv >/dev/null || tell "eleven13 needs uv, which brings Python along. Install it from https://docs.astral.sh/uv, and open this again."
+
+mkdir -p "$(dirname "$log")"
+# The fast emulator, if there is a compiler for it (brew install fpc)
+if [ -f pascal/Makefile ] && command -v fpc >/dev/null && command -v make >/dev/null; then
+    make -C pascal >"$log" 2>&1
+fi
+uv run eleven13 >"$log" 2>&1 || tell "eleven13 stopped with an error:
+
+$(tail -n 12 "$log")"
