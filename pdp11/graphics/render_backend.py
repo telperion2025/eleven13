@@ -111,8 +111,16 @@ class RawBackend(StdioBackend):
         super().__init__()
         self._is_tty = os.isatty(0)
         if self._is_tty:
+            import signal
             import termios
             import tty
+
+            def note_hang_up(_signal: int, _frame: object) -> None:
+                self._eof = True
+
+            # macOS sends this when the terminal closes, Linux mostly lets reads end. Stop in
+            # the normal way, so that the snapshot is written.
+            signal.signal(signal.SIGHUP, note_hang_up)
             saved = termios.tcgetattr(0)
 
             def restore() -> None:
