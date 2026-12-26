@@ -1003,7 +1003,13 @@ WRREC:	TST	INCORE
 	BNE	31$
 	MOV	R4,R3
 	ADD	#L.COL,R3
-31$:	BIT	#F.CC,L.FLAG(R4)
+	BR	32$
+31$:	TST	$GRAF			; end drawing first
+	BEQ	32$
+	CLR	$GRAF
+	CLR	$TTYCO
+	.TTYOUT	#37
+32$:	BIT	#F.CC,L.FLAG(R4)
 	BEQ	14$
 
 ; The first character moves the paper. (R3): 0 if we are at the start of an
@@ -2094,6 +2100,7 @@ LUBS:	.WORD	0			; the open units
 FREEL:	.WORD	0			; blocks of closed units
 CHANS:	.WORD	0			; channels in use, a bit for each
 $TTYCO::.WORD	0			; see WRREC
+$GRAF::	.WORD	0			; the console, a 4010, is drawing
 FAILED:	.WORD	0
 AREA:	.BLKW	6
 DSTAT:	.BLKW	4
