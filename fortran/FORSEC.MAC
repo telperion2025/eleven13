@@ -1,0 +1,61 @@
+	.TITLE	FORSEC	FORTRAN library: SECNDS
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; SECNDS(X)		seconds since midnight, less X
+
+	.MCALL	.GTIM,.GVAL
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+; R0, R1 := the time in ticks; R3 := ticks in a second
+
+TICKS:	.GTIM	#AREA,#CLOCK
+	.GVAL	#AREA,#300		; the monitor's configuration word
+	MOV	#60.,R3
+	BIT	#40,R0			; 50 Hz?
+	BEQ	1$
+	MOV	#50.,R3
+1$:	MOV	CLOCK,R0
+	MOV	CLOCK+2,R1
+	RTS	PC
+
+SECNDS::JSR	PC,TICKS		; high part * 65536. + low part
+	MOV	R3,-(SP)
+	MOV	R1,-(SP)
+	JSR	PC,$FLT
+	MOV	R1,-(SP)
+	MOV	R0,-(SP)
+	CLR	-(SP)
+	MOV	#44200,-(SP)		; 65536.
+	JSR	PC,$MLF
+	MOV	4(SP),R0		; the low part has no sign
+	CLC
+	ROR	R0
+	JSR	PC,$FLT
+	TST	R0
+	BEQ	1$
+	ADD	#200,R0
+1$:	MOV	R1,-(SP)
+	MOV	R0,-(SP)
+	JSR	PC,$ADF
+	MOV	6(SP),R0
+	JSR	PC,$FLT
+	MOV	R1,-(SP)
+	MOV	R0,-(SP)
+	JSR	PC,$DVF
+	MOV	2(R5),R2
+	MOV	2(R2),-(SP)
+	MOV	(R2),-(SP)
+	JSR	PC,$SBF
+	MOV	(SP)+,R0
+	MOV	(SP)+,R1
+	CMP	(SP)+,(SP)+
+	RTS	PC
+
+	.PSECT	OTS$D,RW,D,LCL,REL,CON
+
+AREA:	.BLKW	3
+CLOCK:	.BLKW	2
+
+	.END

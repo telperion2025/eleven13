@@ -51,6 +51,6 @@ testpaths = ["pdp11/tests"]
 # §3 fixes the test module names cpu_golden.py / device_unit.py /
 # machine_diagnostics.py; collect them alongside test_*.py.
 markers = [
-    "slow: whole-machine boots, about three minutes in total (skip with -m 'not slow')",
+    "slow: whole-machine boots, several minutes in total (skip with -m 'not slow')",
 ]
 python_files = ["test_*.py", "cpu_golden.py", "device_unit.py", "machine_diagnostics.py"]

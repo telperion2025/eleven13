@@ -1,0 +1,71 @@
+	.TITLE	FORTIM	FORTRAN library: time
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; CALL TIME(T)		T is 8 bytes: 13:05:59
+
+	.MCALL	.GTIM,.GVAL
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+; R0, R1 := the time in ticks; R3 := ticks in a second
+
+TICKS:	.GTIM	#AREA,#CLOCK
+	.GVAL	#AREA,#300		; the monitor's configuration word
+	MOV	#60.,R3
+	BIT	#40,R0			; 50 Hz?
+	BEQ	1$
+	MOV	#50.,R3
+1$:	MOV	CLOCK,R0
+	MOV	CLOCK+2,R1
+	RTS	PC
+
+; R0, R1 := (R0, R1)/R3, and the remainder to R2
+
+DIVIDE:	CLR	R2
+	MOV	#32.,-(SP)
+1$:	ASL	R1
+	ROL	R0
+	ROL	R2
+	CMP	R2,R3
+	BLO	2$
+	SUB	R3,R2
+	INC	R1
+2$:	DEC	(SP)
+	BNE	1$
+	TST	(SP)+
+	RTS	PC
+
+TIME::	JSR	PC,TICKS
+	JSR	PC,DIVIDE		; seconds
+	MOV	#60.,R3
+	JSR	PC,DIVIDE		; minutes, and seconds to R2
+	MOV	R2,-(SP)
+	JSR	PC,DIVIDE		; hours, and minutes to R2
+	MOV	2(R5),R4
+	MOV	R2,-(SP)
+	MOV	R1,R0
+	JSR	PC,TWO
+	MOVB	#':,(R4)+
+	MOV	(SP)+,R0
+	JSR	PC,TWO
+	MOVB	#':,(R4)+
+	MOV	(SP)+,R0
+
+TWO:	MOVB	#'0,(R4)		; write R0 with two digits at R4
+1$:	CMP	R0,#10.
+	BLT	2$
+	INCB	(R4)
+	SUB	#10.,R0
+	BR	1$
+2$:	INC	R4
+	ADD	#'0,R0
+	MOVB	R0,(R4)+
+	RTS	PC
+
+	.PSECT	OTS$D,RW,D,LCL,REL,CON
+
+AREA:	.BLKW	3
+CLOCK:	.BLKW	2
+
+	.END

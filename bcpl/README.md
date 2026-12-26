@@ -38,7 +38,7 @@ Compile it and run it:
 ```text
 .R BCPL
 *SQUARE
-6324 bytes; the compiler had 5640 words left
+6342 bytes; the compiler had 5368 words left
 .RUN SQUARE
 ```
 

@@ -1,0 +1,2207 @@
+	.TITLE	FORIO	FORTRAN library: input and output
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; Start and end of a program, units and files, READ and WRITE, and formats.
+; It is assembled after FORDEF.
+
+	.MCALL	.EXIT,.PRINT,.TTYIN,.TTYOUT,.SETTOP,.TRPSET,.DSTATUS,.FETCH
+	.MCALL	.LOOKUP,.ENTER,.CLOSE,.PURGE,.DELETE,.READW,.WRITW
+
+LINMAX	= 256.			; the longest formatted record
+LEVELS	= 8.			; parentheses in parentheses in a format
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+	.SBTTL	START AND END OF A PROGRAM
+
+$INI::	MOV	(SP)+,R5
+	MOV	@#50,R0			; the end of the program
+	ADD	#3,R0
+	BIC	#1,R0
+	MOV	R0,$HPTR
+	.SETTOP	#-2			; memory up to the resident monitor
+	MOV	R0,HTOP
+	CLR	$EIS
+	.TRPSET	#AREA,#TRAP10		; is there a MUL instruction?
+	CLR	R1
+	.WORD	070001			; MUL R1,R0
+	INC	$EIS
+	.TRPSET	#AREA,#0
+	JSR	PC,FPINIT
+	JMP	(R5)
+
+TRAP10:	DEC	$EIS
+	RTI
+
+$EXI::	JSR	PC,ENDALL
+	MOV	SP,R0			; not 0: keep the memory
+	.EXIT
+
+ENDALL:	MOV	LUBS,R4			; close all units
+	BEQ	1$
+	JSR	PC,$CLOSU
+	BR	ENDALL
+1$:	TST	$TTYCO
+	BEQ	2$
+	.PRINT	#NOTHIN			; a new line
+	CLR	$TTYCO
+2$:	RTS	PC
+
+$STP::	MOV	R0,-(SP)		; STOP
+	JSR	PC,ENDALL
+	MOV	(SP)+,R1
+	BEQ	1$
+	.PRINT	#MSTOP
+	.PRINT	R1
+1$:	MOV	SP,R0
+	.EXIT
+
+$PAU::	MOV	R0,-(SP)		; PAUSE
+	TST	$TTYCO
+	BEQ	1$
+	.PRINT	#NOTHIN
+1$:	.PRINT	#MPAUSE
+	MOV	(SP)+,R0
+	BNE	2$
+	MOV	#NOTHIN,R0
+2$:	.PRINT
+	CLR	$TTYCO
+3$:	.TTYIN
+	CMPB	R0,#12
+	BNE	3$
+	RTS	PC
+
+	.SBTTL	ERRORS
+
+; R1 is the address of a message. An error in input or output goes on at the
+; label of ERR=, if there is one. All other errors end the program.
+
+$FAIL::	CLR	$INIO
+$IOER::	TST	$INIO
+	BEQ	FATAL
+	TST	$ERRL
+	BEQ	FATAL
+	MOV	$ERRL,R0
+GOLAB:	MOV	$IOSP,SP
+	CLR	$INIO
+	JMP	(R0)
+FATAL:	MOV	R1,-(SP)
+	TST	$TTYCO
+	BEQ	2$
+	.PRINT	#NOTHIN
+	CLR	$TTYCO
+2$:	.PRINT	#MFATAL
+	MOV	(SP)+,R0
+	.PRINT
+	TST	$INIO
+	BEQ	3$
+	.PRINT	#MUNIT
+	MOV	$UNIT,R0
+	MOV	#FIELD,R2
+	JSR	PC,PUTDEC
+	CLRB	(R2)
+	.PRINT	#FIELD
+3$:	TST	FAILED			; an error while the files are closed
+	BNE	4$
+	INC	FAILED
+	CLR	$INIO
+	JSR	PC,ENDALL
+4$:	BISB	#10,@#53		; tell the monitor
+	MOV	SP,R0
+	.EXIT
+
+; The end of the file
+
+ATEND:	MOV	ENDLAB,R0
+	BNE	GOLAB
+	MOV	#MEOF,R1
+	BR	$IOER
+
+	.SBTTL	THE BYTES OF A FILE
+
+; R4 is the block of the unit. The routines keep R1 to R5.
+
+; Get the block that the unit is at into the buffer.
+
+LOADB:	CMP	L.HAVE(R4),L.BLK(R4)
+	BEQ	5$
+	JSR	PC,$FLUSH
+	MOV	R1,-(SP)
+	MOV	R4,R1
+	ADD	#L.BUFF,R1
+	MOV	L.BLK(R4),L.HAVE(R4)
+	CMP	L.BLK(R4),L.EBLK(R4)
+	BLO	1$
+	BHI	2$
+	TST	L.EPOS(R4)
+	BEQ	2$
+1$:	.READW	#AREA,L.CHAN(R4),R1,#256.,L.BLK(R4)
+	BCC	4$
+	TSTB	@#52
+	BEQ	2$			; the end of a device without files
+	MOV	#MREAD,R1
+	JMP	$IOER
+2$:	MOV	#256.,R0
+3$:	CLR	(R1)+
+	DEC	R0
+	BNE	3$
+4$:	MOV	(SP)+,R1
+5$:	RTS	PC
+
+; Write the buffer if it has changed.
+
+$FLUSH::TST	L.DIRT(R4)
+	BEQ	1$
+	CLR	L.DIRT(R4)
+	MOV	R1,-(SP)
+	MOV	R4,R1
+	ADD	#L.BUFF,R1
+	.WRITW	#AREA,L.CHAN(R4),R1,#256.,L.HAVE(R4)
+	MOV	(SP)+,R1
+	BCC	1$
+	MOV	#MWRITE,R1
+	TSTB	@#52
+	BNE	2$
+	MOV	#MFULL,R1
+2$:	JMP	$IOER
+1$:	RTS	PC
+
+; The next byte to R0. C is set at the end of the data.
+
+$GBYTE::CMP	L.BLK(R4),L.EBLK(R4)
+	BLO	1$
+	BHI	2$
+	CMP	L.POS(R4),L.EPOS(R4)
+	BHIS	2$
+1$:	JSR	PC,LOADB
+	MOV	L.POS(R4),R0
+	ADD	R4,R0
+	MOVB	L.BUFF(R0),R0
+	BIC	#177400,R0
+	BR	$STEP
+2$:	SEC
+	RTS	PC
+
+; R0 is the next byte.
+
+PBYTE:	MOV	R0,-(SP)
+	JSR	PC,LOADB
+	MOV	L.POS(R4),R0
+	ADD	R4,R0
+	MOVB	(SP),L.BUFF(R0)
+	INC	L.DIRT(R4)
+	MOV	(SP)+,R0
+	JSR	PC,$STEP
+	BIT	#F.DIR,L.FLAG(R4)
+	BEQ	1$
+	CMP	L.BLK(R4),L.EBLK(R4)	; direct access: only longer
+	BLO	2$
+	BHI	1$
+	CMP	L.POS(R4),L.EPOS(R4)
+	BLOS	2$
+1$:	MOV	L.BLK(R4),L.EBLK(R4)
+	MOV	L.POS(R4),L.EPOS(R4)
+2$:	RTS	PC
+
+$STEP:	INC	L.POS(R4)
+	CMP	L.POS(R4),#512.
+	BLO	1$
+	CLR	L.POS(R4)
+	INC	L.BLK(R4)
+1$:	CLC
+	RTS	PC
+
+	.SBTTL	UNITS
+
+; R4 := the block of unit R0, or 0
+
+$LOOKU::MOV	LUBS,R4
+	BEQ	2$
+1$:	CMP	L.UNIT(R4),R0
+	BEQ	2$
+	MOV	L.NEXT(R4),R4
+	BNE	1$
+2$:	TST	R4
+	RTS	PC
+
+; Also open it, if necessary: with its own name, for what RFLAG says.
+
+GETU:	MOV	$UNIT,R0
+	JSR	PC,$LOOKU
+	BNE	1$
+	JSR	PC,$NOOPT
+	DEC	O.TYPE
+	MOV	$UNIT,R0
+	JSR	PC,$PENDU		; are there wishes for it?
+	BEQ	3$
+	CLR	2(R1)
+	CMP	(R1)+,(R1)+
+	MOV	#OPTS,R2
+2$:	MOV	(R1)+,(R2)+
+	CMP	R2,#OPTEND
+	BLO	2$
+3$:	TST	O.TYPE
+	BPL	5$
+	MOV	#3,O.TYPE		; direct access: old or new
+	BIT	#F.DIR,O.FLAG
+	BNE	5$
+	MOV	#1,O.TYPE		; reading: an old file
+	TST	$RFLAG
+	BNE	5$
+	CLR	O.TYPE
+5$:	JSR	PC,$OPENU
+1$:	RTS	PC
+
+; DEFINE FILE and ASSIGN are wishes for the time when unit R0 is opened. R1
+; is the block with them: next one, unit or 0, what is at OPTS.
+
+$PENDU::MOV	PENDL,R1
+	BEQ	2$
+1$:	CMP	2(R1),R0
+	BEQ	2$
+	MOV	(R1),R1
+	BNE	1$
+2$:	TST	R1
+	RTS	PC
+
+; The same, but make the block, and copy it to OPTS
+
+$WISH::	MOV	R0,$UNIT
+	JSR	PC,$PENDU
+	BNE	1$
+	CLR	R0			; one that is free?
+	JSR	PC,$PENDU
+	BNE	3$
+	MOV	#OPTEND-OPTS+4,R0
+	JSR	PC,$GETME
+	MOV	R4,R1
+	MOV	PENDL,(R1)
+	MOV	R1,PENDL
+3$:	MOV	$UNIT,2(R1)
+	JSR	PC,$NOOPT
+	DEC	O.TYPE
+	RTS	PC
+1$:	MOV	R1,R3
+	CMP	(R3)+,(R3)+
+	MOV	#OPTS,R2
+4$:	MOV	(R3)+,(R2)+
+	CMP	R2,#OPTEND
+	BLO	4$
+	RTS	PC
+
+; Put OPTS back into the block R1.
+
+$WISHD::CMP	(R1)+,(R1)+
+	MOV	#OPTS,R2
+1$:	MOV	(R2)+,(R1)+
+	CMP	R2,#OPTEND
+	BLO	1$
+	RTS	PC
+
+$NOOPT::MOV	#OPTS,R0		; nothing special
+1$:	CLR	(R0)+
+	CMP	R0,#OPTEND
+	BLO	1$
+	RTS	PC
+
+; Open unit UNIT as the words at OPTS say. R4 is its block.
+
+$OPENU::TST	$UNIT
+	BLE	1$
+	CMP	$UNIT,#99.
+	BLE	2$
+1$:	MOV	#MBADU,R1
+	JMP	$IOER
+2$:	JSR	PC,UNAME		; R1 = number in RADIX-50
+	TST	O.NAME
+	BNE	10$
+	MOV	R1,O.NAME		; was a device assigned to it?
+	JSR	PC,DEVST
+	BCC	10$
+	MOV	$UNIT,R0
+	MOV	#^RTT ,R2
+	CMP	R0,#5
+	BEQ	9$
+	CMP	R0,#7
+	BEQ	9$
+	CMP	R0,#6
+	BNE	7$
+	MOV	#^RLP ,O.NAME
+	JSR	PC,DEVST
+	BCC	10$
+	MOV	#^RTT ,R2
+	BR	9$
+7$:	MOV	#^RDK ,R2
+9$:	MOV	R2,O.NAME
+10$:	TST	O.NAME+2		; the file: FTNn.DAT
+	BNE	11$
+	JSR	PC,UNAME
+	MOV	#^RFTN,O.NAME+2
+	MOV	R1,O.NAME+4
+	MOV	#^RDAT,O.NAME+6
+11$:	JSR	PC,DEVST
+	BCC	12$
+	MOV	#MNODEV,R1
+	JMP	$IOER
+12$:	CMPB	DSTAT,#4		; the terminal
+	BNE	20$
+	MOV	#L.BUFF,R0
+	JSR	PC,$GETME
+	JSR	PC,NEWLUB
+	BIS	#F.TTY!F.CC,L.FLAG(R4)
+	JMP	50$
+
+20$:	TST	DSTAT+4			; is the handler in memory?
+	BNE	21$
+	MOV	DSTAT+2,R0
+	JSR	PC,$GETME
+	MOV	R4,R2
+	SUB	#10,SP			; not where RT-11 may put its own
+	MOV	SP,R1			; programs
+	MOV	O.NAME,(R1)
+	.FETCH	R2,R1
+	ADD	#10,SP
+	BCC	21$
+	MOV	#MNODEV,R1
+	JMP	$IOER
+21$:	MOV	FREEL,R4		; a block that was used before?
+	BEQ	22$
+	MOV	L.NEXT(R4),FREEL
+	BR	23$
+22$:	MOV	#L.SIZE,R0
+	JSR	PC,$GETME
+23$:	JSR	PC,NEWLUB
+	MOV	#1,R2			; a channel
+	CLR	R1
+24$:	BIT	R2,CHANS
+	BEQ	25$
+	INC	R1
+	ASL	R2
+	BPL	24$			; 15 belongs to overlays
+	MOV	#MCHANS,R1
+	JMP	$IOER
+25$:	MOV	R1,L.CHAN(R4)
+	SUB	#26,SP			; arguments for RT-11
+	MOV	SP,R1
+	MOV	R4,R0
+	ADD	#L.NAME,R0
+	MOV	(R0)+,(R1)+
+	MOV	(R0)+,(R1)+
+	MOV	(R0)+,(R1)+
+	MOV	(R0)+,(R1)+
+	MOV	SP,R3
+	MOV	O.TYPE,R0
+	BEQ	30$			; NEW
+	CMP	R0,#2
+	BEQ	30$			; SCRATCH
+	.LOOKUP	R1,L.CHAN(R4),R3
+	BCS	28$
+	TST	R0
+	BNE	27$
+	DEC	R0			; a device without files
+27$:	MOV	R0,L.EBLK(R4)
+	BR	40$
+28$:	CMP	O.TYPE,#3		; UNKNOWN: a new one, then
+	BEQ	30$
+	MOV	#MNOFIL,R1
+	BR	32$
+30$:	TST	O.SIZE			; direct access: how many blocks?
+	BNE	33$
+	MOV	O.MAXR,R0
+	BEQ	33$
+	MOV	R1,-(SP)
+	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	O.RECL,R3
+	JSR	PC,TIMES
+	ADD	#511.,R2
+	ADC	R1
+	JSR	PC,BLOCKS
+	MOV	R2,O.SIZE
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+33$:	.ENTER	R1,L.CHAN(R4),R3,O.SIZE
+	BCC	31$
+	MOV	#MNOROO,R1
+32$:	MOV	FREEL,L.NEXT(R4)
+	MOV	R4,FREEL
+	JMP	$IOER
+31$:	BIS	#F.NEW,L.FLAG(R4)
+	CMP	O.TYPE,#2
+	BNE	40$
+	BIS	#F.SCR,L.FLAG(R4)
+40$:	ADD	#26,SP
+	MOV	R0,L.LEN(R4)
+	BIS	R2,CHANS
+	CMPB	DSTAT,#3		; a printer
+	BEQ	42$
+	CMPB	DSTAT,#41
+	BNE	45$
+42$:	BIS	#F.CC,L.FLAG(R4)
+45$:	TST	O.APP			; go to the end of it
+	BEQ	50$
+	JSR	PC,TOEND
+50$:	TST	O.CC			; paper control
+	BEQ	54$
+	BIC	#F.CC,L.FLAG(R4)
+	CMP	O.CC,#1
+	BEQ	53$
+	CMP	O.CC,#2
+	BEQ	54$
+	BIS	#F.NOCC,L.FLAG(R4)
+	BR	54$
+53$:	BIS	#F.CC,L.FLAG(R4)
+54$:	MOV	LUBS,L.NEXT(R4)
+	MOV	R4,LUBS
+	RTS	PC
+
+; APPEND: go back over the zeros at the end.
+
+TOEND:	MOV	L.EBLK(R4),L.BLK(R4)
+	BEQ	4$
+1$:	DEC	L.BLK(R4)
+	JSR	PC,LOADB
+	MOV	#512.,R1
+2$:	MOV	R4,R0
+	ADD	R1,R0
+	TSTB	L.BUFF-1(R0)
+	BNE	3$
+	DEC	R1
+	BNE	2$
+	TST	L.BLK(R4)
+	BNE	1$
+3$:	MOV	R1,L.POS(R4)
+	CMP	R1,#512.
+	BNE	4$
+	CLR	L.POS(R4)
+	INC	L.BLK(R4)
+4$:	RTS	PC
+
+; A new block at R4
+
+NEWLUB:	MOV	R4,R0
+	MOV	#L.BUFF/2,R1
+1$:	CLR	(R0)+
+	DEC	R1
+	BNE	1$
+	MOV	$UNIT,L.UNIT(R4)
+	DEC	L.HAVE(R4)
+	MOV	O.FLAG,L.FLAG(R4)
+	MOV	O.RECL,L.RECL(R4)
+	MOV	O.MAXR,L.MAXR(R4)
+	MOV	O.ASSV,L.ASSV(R4)
+	MOV	O.NAME,L.NAME(R4)
+	MOV	O.NAME+2,L.NAME+2(R4)
+	MOV	O.NAME+4,L.NAME+4(R4)
+	MOV	O.NAME+6,L.NAME+6(R4)
+	RTS	PC
+
+; R4 := address of R0 bytes
+
+$GETME::MOV	$HPTR,R4
+	INC	R0
+	BIC	#1,R0
+	ADD	R4,R0
+	BCS	1$
+	CMP	R0,HTOP
+	BHI	1$
+	MOV	R0,$HPTR
+	RTS	PC
+1$:	MOV	#MNOMEM,R1
+	JMP	$IOER
+
+; State of device O.NAME to DSTAT. C is set if there is no such device.
+
+DEVST:	SUB	#10,SP			; for the answer
+	MOV	SP,R1
+	MOV	O.NAME,-(SP)
+	MOV	SP,R3
+	.DSTATUS R1,R3
+	MOV	(SP)+,R0		; MOV does not change C
+	MOV	(SP)+,DSTAT
+	MOV	(SP)+,DSTAT+2
+	MOV	(SP)+,DSTAT+4
+	MOV	(SP)+,DSTAT+6
+	RTS	PC
+
+; R1 := the number of the unit in RADIX-50, at the left
+
+UNAME:	MOV	$UNIT,R0
+	CLR	R1
+1$:	CMP	R0,#10.
+	BLT	2$
+	SUB	#10.,R0
+	ADD	#50*50,R1
+	BR	1$
+2$:	TST	R1
+	BEQ	3$
+	ADD	#36*50*50,R1		; two digits
+	ADD	#36*50,R1
+	BR	5$
+3$:	ADD	#36,R0
+	MOV	#40.,R2
+4$:	ADD	#50,R1			; only one: R0 * 50 * 50
+	DEC	R2
+	BNE	4$
+	MOV	R1,R2
+	CLR	R1
+6$:	ADD	R2,R1
+	DEC	R0
+	BNE	6$
+	RTS	PC
+5$:	TST	R0
+	BEQ	7$
+8$:	ADD	#50,R1
+	DEC	R0
+	BNE	8$
+7$:	RTS	PC
+
+; Close the unit R4.
+
+$CLOSU::BIT	#F.TTY,L.FLAG(R4)
+	BNE	5$
+	BIT	#F.SCR,L.FLAG(R4)
+	BEQ	1$
+	.PURGE	L.CHAN(R4)
+	BR	4$
+1$:	BIT	#F.CC,L.FLAG(R4)	; end the last line on the printer
+	BEQ	10$
+	TST	L.COL(R4)
+	BEQ	10$
+	MOV	#12,R0
+	JSR	PC,PBYTE
+10$:	JSR	PC,$FLUSH
+	BIT	#F.CUT,L.FLAG(R4)	; the rest of an old file: zeros
+	BEQ	3$
+	MOV	L.EBLK(R4),L.BLK(R4)
+	TST	L.EPOS(R4)
+	BEQ	2$
+	INC	L.BLK(R4)
+2$:	CMP	L.BLK(R4),L.LEN(R4)
+	BHIS	3$
+	MOV	L.BLK(R4),L.EBLK(R4)
+	CLR	L.EPOS(R4)
+	JSR	PC,LOADB
+	INC	L.DIRT(R4)
+	JSR	PC,$FLUSH
+	INC	L.BLK(R4)
+	BR	2$
+3$:	.CLOSE	L.CHAN(R4)
+	BIT	#F.DEL,L.FLAG(R4)
+	BEQ	4$
+	SUB	#26,SP
+	MOV	SP,R1
+	MOV	R4,R0
+	ADD	#L.NAME,R0
+	MOV	(R0)+,(R1)+
+	MOV	(R0)+,(R1)+
+	MOV	(R0)+,(R1)+
+	MOV	(R0)+,(R1)+
+	MOV	SP,R3
+	.DELETE	R1,L.CHAN(R4),R3
+	ADD	#26,SP
+4$:	MOV	L.CHAN(R4),R1		; the channel is free
+	MOV	#1,R2
+41$:	DEC	R1
+	BMI	42$
+	ASL	R2
+	BR	41$
+42$:	BIC	R2,CHANS
+5$:	MOV	#LUBS,R1		; take it out of the list
+6$:	CMP	(R1),R4
+	BEQ	7$
+	MOV	(R1),R1
+	BR	6$
+7$:	MOV	L.NEXT(R4),(R1)
+	BIT	#F.TTY,L.FLAG(R4)
+	BNE	8$
+	MOV	FREEL,L.NEXT(R4)
+	MOV	R4,FREEL
+8$:	RTS	PC
+
+	.SBTTL	READ AND WRITE
+
+; Start of a statement. On the stack: unit, number of the record or 0,
+; format (0: none, 1: list-directed), address for END=, address for ERR=.
+; $IOV then takes each variable or array, and $IOE is the end.
+
+$RDS::	MOV	#1,$RFLAG
+	BR	RWS
+$WRS::	CLR	$RFLAG
+RWS:	MOV	(SP)+,R5
+	MOV	(SP)+,$UNIT
+	MOV	(SP)+,RECNO
+	MOV	(SP)+,FORMAT
+	MOV	(SP)+,ENDLAB
+	MOV	(SP)+,$ERRL
+	MOV	SP,$IOSP
+	MOV	R5,-(SP)
+	MOV	#1,$INIO
+	CLR	INCORE
+	JSR	PC,GETU
+	MOV	R4,LUB
+	MOV	#LINE,RBEG
+	MOV	#LINMAX,RCAP
+	JSR	PC,FMTINI
+	TST	$RFLAG
+	BNE	1$
+	BIT	#F.READ,L.FLAG(R4)
+	BEQ	1$
+	MOV	#MRONLY,R1
+	JMP	$IOER
+1$:	TST	RECNO
+	BEQ	2$
+	JSR	PC,SEEK
+	BR	4$
+2$:	BIT	#F.DIR,L.FLAG(R4)
+	BEQ	4$
+	MOV	#MDIR,R1
+	JMP	$IOER
+4$:	TST	FORMAT
+	BEQ	UNFST
+	TST	$RFLAG
+	BEQ	5$
+	JMP	RDREC
+5$:	BIT	#F.NEW!F.DIR!F.TTY,L.FLAG(R4)
+	BNE	6$
+	BIS	#F.CUT,L.FLAG(R4)
+6$:	RTS	PC
+
+; Without format. A record is: bytes+1, data, bytes+1. The length is always
+; even. Direct access has only the data.
+
+UNFST:	BIT	#F.TTY,L.FLAG(R4)
+	BEQ	1$
+	MOV	#MUNF,R1
+	JMP	$IOER
+1$:	BIS	#F.UNF,L.FLAG(R4)
+	TST	RECNO
+	BEQ	2$
+	MOV	L.RECL(R4),RLEFT
+	RTS	PC
+2$:	TST	$RFLAG
+	BEQ	4$
+	JSR	PC,$GWORD		; read the length
+	BCS	3$
+	TST	R1
+	BEQ	3$
+	DEC	R1
+	MOV	R1,RLEFT
+	RTS	PC
+3$:	JMP	ATEND
+4$:	BIT	#F.NEW,L.FLAG(R4)
+	BNE	5$
+	BIS	#F.CUT,L.FLAG(R4)
+5$:	MOV	L.BLK(R4),HBLK		; the length comes later
+	MOV	L.POS(R4),HPOS
+	CLR	RLEFT
+	MOV	#1,R1
+PWORD:	MOV	R1,R0
+	JSR	PC,PBYTE
+	MOV	R1,R0
+	SWAB	R0
+	JMP	PBYTE
+
+$GWORD::JSR	PC,$GBYTE		; R1, and C at the end
+	BCS	1$
+	MOV	R0,R1
+	JSR	PC,$GBYTE
+	BCS	1$
+	SWAB	R0
+	BIS	R0,R1
+	CLC
+1$:	RTS	PC
+
+; Direct access: go to record RECNO.
+
+SEEK:	BIT	#F.DIR,L.FLAG(R4)
+	BNE	1$
+	MOV	#MSEQ,R1
+	JMP	$IOER
+1$:	MOV	RECNO,R0
+	BLE	2$
+	TST	L.MAXR(R4)
+	BEQ	3$
+	CMP	R0,L.MAXR(R4)
+	BLE	3$
+2$:	MOV	#MRECNO,R1
+	JMP	$IOER
+3$:	TST	L.ASSV(R4)
+	BEQ	4$
+	INC	R0
+	MOV	R0,@L.ASSV(R4)
+	DEC	R0
+4$:	DEC	R0
+	MOV	L.RECL(R4),R3
+	JSR	PC,TIMES
+	MOV	R2,L.POS(R4)
+	BIC	#177000,L.POS(R4)
+	JSR	PC,BLOCKS
+	MOV	R2,L.BLK(R4)
+	RTS	PC
+
+TIMES:	CLR	R1			; R1, R2 := R0*R3
+	CLR	R2
+	MOV	#16.,-(SP)
+1$:	ASL	R2
+	ROL	R1
+	ASL	R0
+	BCC	2$
+	ADD	R3,R2
+	ADC	R1
+2$:	DEC	(SP)
+	BNE	1$
+	TST	(SP)+
+	RTS	PC
+
+BLOCKS:	ASR	R1			; R2 := (R1, R2)/512
+	ROR	R2
+	CLRB	R2
+	SWAB	R2
+	SWAB	R1
+	CLRB	R1
+	BIS	R1,R2
+	RTS	PC
+
+; R1 elements of type R2 at address R0
+
+$IOV::	MOV	R0,EADR
+	MOV	R1,ECNT
+	BLE	9$
+	MOV	R2,ETYP
+	MOVB	SIZES(R2),ESIZ
+	BNE	1$
+	MOV	R1,ESIZ			; a text: one element
+	MOV	#1,ECNT
+1$:	MOV	LUB,R4
+	TST	FORMAT
+	BEQ	10$
+	CMP	FORMAT,#1
+	BEQ	4$
+	JSR	PC,NEXTD		; what does the format say?
+	TST	$RFLAG
+	BNE	2$
+	JSR	PC,FMTOUT
+	BR	6$
+2$:	JSR	PC,FMTIN
+	BR	6$
+4$:	TST	$RFLAG
+	BNE	5$
+	JSR	PC,LSTOUT
+	BR	6$
+5$:	JSR	PC,LSTIN
+6$:	ADD	ESIZ,EADR
+	DEC	ECNT
+	BNE	1$
+9$:	RTS	PC
+
+; Without format: copy ESIZ*ECNT bytes
+
+10$:	MOV	EADR,R1
+	MOV	ECNT,R3
+11$:	MOV	ESIZ,R2
+12$:	TST	$RFLAG
+	BNE	14$
+	TST	RECNO
+	BEQ	13$
+	TST	RLEFT
+	BEQ	17$
+	DEC	RLEFT
+	BR	131$
+13$:	INC	RLEFT
+	BMI	17$
+131$:	MOVB	(R1)+,R0
+	JSR	PC,PBYTE
+	BR	15$
+14$:	TST	RLEFT
+	BEQ	17$
+	DEC	RLEFT
+	JSR	PC,$GBYTE
+	BCS	18$
+	MOVB	R0,(R1)+
+15$:	DEC	R2
+	BNE	12$
+	DEC	R3
+	BNE	11$
+	RTS	PC
+17$:	MOV	#MLONG,R1
+	JMP	$IOER
+18$:	JMP	ATEND
+
+SIZES:	.BYTE	0,2,4,4,1,4,0,0
+
+; The end of the statement
+
+$IOE::	MOV	LUB,R4
+	TST	FORMAT
+	BEQ	5$
+	CMP	FORMAT,#1
+	BEQ	1$
+	INC	ATIOE			; what follows in the format
+	JSR	PC,NEXTD
+1$:	TST	$RFLAG
+	BNE	9$
+	JSR	PC,WRREC
+	BR	9$
+5$:	TST	RECNO
+	BNE	9$
+	TST	$RFLAG
+	BEQ	7$
+6$:	TST	RLEFT			; skip the rest
+	BEQ	61$
+	JSR	PC,$GBYTE
+	BCS	9$
+	DEC	RLEFT
+	BR	6$
+61$:	JSR	PC,$GWORD
+	BR	9$
+7$:	BIT	#1,RLEFT
+	BEQ	71$
+	INC	RLEFT
+	CLR	R0
+	JSR	PC,PBYTE
+71$:	MOV	RLEFT,R1
+	INC	R1
+	JSR	PC,PWORD
+	MOV	L.BLK(R4),-(SP)		; and the length before the data
+	MOV	L.POS(R4),-(SP)
+	MOV	HBLK,L.BLK(R4)
+	MOV	HPOS,L.POS(R4)
+	BIS	#F.DIR,L.FLAG(R4)	; do not cut the file here
+	JSR	PC,PWORD
+	BIC	#F.DIR,L.FLAG(R4)
+	MOV	(SP)+,L.POS(R4)
+	MOV	(SP)+,L.BLK(R4)
+9$:	CLR	$INIO
+	RTS	PC
+
+	.SBTTL	ENCODE AND DECODE
+
+; On the stack: the buffer, the format, the number of characters
+
+$DES::	MOV	#1,$RFLAG
+	BR	CDS
+$ENS::	CLR	$RFLAG
+CDS:	MOV	(SP)+,R5
+	MOV	(SP)+,RBEG
+	MOV	(SP)+,FORMAT
+	MOV	(SP)+,RCAP
+	MOV	#1,INCORE
+	CLR	$INIO
+	JSR	PC,FMTINI
+	MOV	RCAP,RLEN
+	TST	$RFLAG
+	BNE	1$
+	JSR	PC,BLANKS
+1$:	JMP	(R5)
+
+BLANKS:	CLR	RLEN			; make the buffer blank
+	MOV	RBEG,R0
+	MOV	RCAP,R1
+	BLE	2$
+1$:	MOVB	#40,(R0)+
+	DEC	R1
+	BNE	1$
+2$:	RTS	PC
+
+	.SBTTL	FORMATTED RECORDS
+
+; RBEG is the address of the record, RLEN its length, RCAP the greatest
+; length, and RPOS where we are, from 0.
+
+NEWREC:	CLR	RPOS
+	TST	$RFLAG
+	BEQ	WRREC
+
+; Read a record.
+
+RDREC:	CLR	RPOS
+	TST	INCORE
+	BEQ	1$
+	ADD	RCAP,RBEG
+	RTS	PC
+1$:	MOV	LUB,R4
+	CLR	RLEN
+	MOV	RBEG,R1
+	BIT	#F.TTY,L.FLAG(R4)
+	BNE	10$
+	TST	RECNO
+	BNE	20$
+	JSR	PC,$GBYTE
+	BCS	8$
+	BR	3$
+2$:	JSR	PC,$GBYTE
+	BCS	9$
+3$:	TSTB	R0
+	BEQ	4$			; zeros fill the last block
+	CMPB	R0,#15
+	BEQ	2$
+	CMPB	R0,#12
+	BEQ	9$
+	JSR	PC,ADDCH
+	BR	2$
+4$:	JSR	PC,$GBYTE
+	BCS	7$
+	TSTB	R0
+	BEQ	4$
+	BR	3$
+7$:	TST	RLEN
+	BNE	9$
+8$:	JMP	ATEND
+9$:	RTS	PC
+10$:	CLR	$TTYCO			; from the terminal
+11$:	.TTYIN
+	CMPB	R0,#15
+	BEQ	11$
+	CMPB	R0,#12
+	BEQ	9$
+	CMPB	R0,#32
+	BEQ	12$
+	JSR	PC,ADDCH
+	BR	11$
+12$:	MOV	#2,$TTYCO		; CTRL/Z
+	BR	8$
+20$:	MOV	L.RECL(R4),R2		; direct access
+21$:	JSR	PC,$GBYTE
+	BCS	7$
+	JSR	PC,ADDCH
+	DEC	R2
+	BNE	21$
+	RTS	PC
+
+ADDCH:	CMP	RLEN,RCAP
+	BHIS	1$			; what is too long is lost
+	MOVB	R0,(R1)+
+	INC	RLEN
+1$:	RTS	PC
+
+; Write a record.
+
+WRREC:	TST	INCORE
+	BEQ	1$
+	ADD	RCAP,RBEG		; ENCODE
+	TST	ATIOE
+	BNE	11$
+	JSR	PC,BLANKS
+11$:	RTS	PC
+1$:	MOV	LUB,R4
+	MOV	RBEG,R1
+	MOV	RLEN,R2
+	TST	RECNO
+	BEQ	3$
+	MOV	L.RECL(R4),R3		; direct access: a fixed length
+2$:	MOV	#40,R0
+	DEC	R2
+	BMI	21$
+	MOVB	(R1)+,R0
+21$:	JSR	PC,PBYTE
+	DEC	R3
+	BNE	2$
+	BR	20$
+3$:	MOV	#$TTYCO,R3
+	BIT	#F.TTY,L.FLAG(R4)
+	BNE	31$
+	MOV	R4,R3
+	ADD	#L.COL,R3
+	BR	32$
+31$:	TST	$GRAF			; end drawing first
+	BEQ	32$
+	CLR	$GRAF
+	CLR	$TTYCO
+	.TTYOUT	#37
+32$:	BIT	#F.CC,L.FLAG(R4)
+	BEQ	14$
+
+; The first character moves the paper. (R3): 0 if we are at the start of an
+; empty line, 1 if the line has been written, 2 if we are behind it.
+
+4$:	MOV	#40,R5
+	DEC	R2
+	BPL	5$
+	CLR	R2
+	BR	6$
+5$:	MOVB	(R1)+,R5
+6$:	CMPB	R5,#'+
+	BEQ	13$
+	CMPB	R5,#'1
+	BNE	7$
+	MOV	#15,R0
+	JSR	PC,OUTCH
+	MOV	#14,R0
+	BR	12$
+7$:	CMP	(R3),#1
+	BLO	9$
+	BEQ	8$
+	MOV	#15,R0
+	JSR	PC,OUTCH
+8$:	MOV	#12,R0
+	JSR	PC,OUTCH
+9$:	CMPB	R5,#'0
+	BNE	13$
+	MOV	#12,R0
+12$:	JSR	PC,OUTCH
+13$:	JSR	PC,OUTTXT
+	MOV	#2,(R3)
+	CMPB	R5,#'$
+	BEQ	20$
+	TST	FDOL
+	BNE	20$
+	MOV	#1,(R3)
+	MOV	#15,R0
+	JSR	PC,OUTCH
+	BR	20$
+14$:	JSR	PC,OUTTXT		; no paper control
+	BIT	#F.NOCC,L.FLAG(R4)
+	BNE	20$
+	TST	FDOL
+	BNE	20$
+	MOV	#15,R0
+	JSR	PC,OUTCH
+	MOV	#12,R0
+	JSR	PC,OUTCH
+20$:	CLR	FDOL
+	CLR	RLEN
+	RTS	PC
+
+OUTTXT:	DEC	R2
+	BMI	1$
+	MOVB	(R1)+,R0
+	JSR	PC,OUTCH
+	BR	OUTTXT
+1$:	RTS	PC
+
+OUTCH:	BIT	#F.TTY,L.FLAG(R4)
+	BNE	1$
+	JMP	PBYTE
+1$:	.TTYOUT
+	RTS	PC
+
+; Put the character R0 into the record.
+
+PUTC:	MOV	R1,-(SP)
+1$:	MOV	RLEN,R1
+	CMP	RPOS,RCAP
+	BHIS	3$
+	CMP	RPOS,R1
+	BLO	2$
+	INC	RLEN			; blanks up to where we are
+	ADD	RBEG,R1
+	MOVB	#40,(R1)
+	BR	1$
+2$:	MOV	RPOS,R1
+	INC	RPOS
+	ADD	RBEG,R1
+	MOVB	R0,(R1)
+	MOV	(SP)+,R1
+	RTS	PC
+3$:	MOV	#MLONG,R1
+	JMP	$IOER
+
+	.SBTTL	FORMATS
+
+FMTINI:	CLR	RPOS
+	CLR	RLEN
+	CLR	FDOL
+	CLR	SCALEF
+	CLR	FREPT
+	CLR	LEVEL
+	CLR	ATIOE
+	CLR	FUSED
+	CLR	LREPT
+	CLR	LSTOP
+	MOV	FORMAT,FPTR
+	MOV	FORMAT,FBACK
+	CLR	FBACKL
+	RTS	PC
+
+; Go on in the format to the next code for data: FCODE, FWIDTH (-1 if there
+; is none), FDEC. If ATIOE is not 0, only do what comes before it.
+
+NEXTD:	TST	FREPT
+	BEQ	FNEXT
+	TST	ATIOE
+	BNE	1$
+	DEC	FREPT
+1$:	RTS	PC
+
+FNEXT:	MOV	FPTR,FITEM
+	MOV	#1,R2			; the number before the code
+	CLR	FNEG
+FNEXT1:	JSR	PC,FCHAR
+	MOV	#FCODES,R1
+1$:	CMPB	(R1)+,R0
+	BEQ	3$
+	TSTB	(R1)
+	BNE	1$
+	CMPB	R0,#'0
+	BLO	2$
+	CMPB	R0,#'9
+	BHI	2$
+	JSR	PC,FNUM
+	BR	FNEXT1
+2$:	MOV	#MFORM,R1
+	JMP	$IOER
+3$:	SUB	#FCODES+1,R1
+	ASL	R1
+	JMP	@FJUMPS(R1)
+
+FCODES:	.ASCIZ	\+-,()/:$XTH'"PIOFEDGLAQ\
+	.EVEN
+FJUMPS:	.WORD	FNEXT1,FMINUS,FNEXT,FOPEN,FSHUT,FSLASH,FCOLON,FDOLL,FX,FT
+	.WORD	FH,FQUOTE,FQUOTE,FP,FDATA,FDATA,FDATA,FDATA,FDATA,FDATA,FDATA
+	.WORD	FDATA,FDATA
+
+FMINUS:	INC	FNEG
+	BR	FNEXT1
+
+FOPEN:	MOV	LEVEL,R1
+	CMP	R1,#LEVELS*4
+	BHIS	FDEEP
+	MOV	FPTR,FSTACK(R1)
+	MOV	R2,FSTACK+2(R1)
+	ADD	#4,LEVEL
+	CMP	R1,#4			; a group: go back to it if there are
+	BNE	FGO			; more data than codes
+	MOV	FITEM,FBACK
+	MOV	R1,FBACKL
+FGO:	JMP	FNEXT
+
+FDEEP:	MOV	#MDEEP,R1
+	JMP	$IOER
+
+FSHUT:	MOV	LEVEL,R1
+	SUB	#4,R1
+	DEC	FSTACK+2(R1)
+	BLE	1$
+	MOV	FSTACK(R1),FPTR
+	BR	FGO
+1$:	MOV	R1,LEVEL
+	BNE	FGO
+	TST	ATIOE			; the end of the format
+	BNE	FRET
+	TST	FUSED
+	BNE	2$
+	MOV	#MNOCOD,R1
+	JMP	$IOER
+2$:	CLR	FUSED
+	JSR	PC,NEWREC
+	MOV	FBACK,FPTR
+	MOV	FBACKL,LEVEL
+	MOV	#1,FSTACK+2
+	BR	FGO
+
+FSLASH:	JSR	PC,NEWREC
+	BR	FNEXTJ
+
+FCOLON:	TST	ATIOE
+	BEQ	FNEXTJ
+FRET:	RTS	PC
+
+FDOLL:	INC	FDOL
+	BR	FNEXTJ
+
+FX:	ADD	R2,RPOS
+	BR	FNEXTJ
+
+FT:	JSR	PC,FCHAR
+	JSR	PC,FNUM
+	DEC	R2
+	MOV	R2,RPOS
+FNEXTJ:	JMP	FNEXT
+
+FP:	TST	FNEG
+	BEQ	1$
+	NEG	R2
+1$:	MOV	R2,SCALEF
+	BR	FNEXTJ
+
+FH:	MOVB	@FPTR,R0
+	BEQ	FNEXTJ
+	INC	FPTR
+	JSR	PC,FTEXT
+	DEC	R2
+	BNE	FH
+	BR	FNEXTJ
+
+FQUOTE:	MOV	R0,R2
+1$:	MOVB	@FPTR,R0
+	BEQ	FNEXTJ
+	INC	FPTR
+	CMPB	R0,R2
+	BNE	2$
+	CMPB	@FPTR,R2		; two of them are one
+	BNE	FNEXTJ
+	INC	FPTR
+2$:	JSR	PC,FTEXT
+	BR	1$
+
+FTEXT:	TST	$RFLAG			; reading: skip as many characters
+	BNE	1$
+	JMP	PUTC
+1$:	INC	RPOS
+	RTS	PC
+
+FDATA:	TST	ATIOE
+	BNE	FRET
+	INC	FUSED
+	MOV	R0,FCODE
+	DEC	R2
+	MOV	R2,FREPT
+	MOV	#-1,FWIDTH
+	CLR	FDEC
+	JSR	PC,FDIGIT
+	BCS	2$
+	JSR	PC,FNUM
+	MOV	R2,FWIDTH
+	CMPB	@FPTR,#'.
+	BNE	2$
+	INC	FPTR
+	JSR	PC,FDIGIT
+	BCS	2$
+	JSR	PC,FNUM
+	MOV	R2,FDEC
+2$:	RTS	PC
+
+; The next character of the format to R0, in capitals and without blanks
+
+FCHAR:	MOVB	@FPTR,R0
+	BEQ	UPPER1
+	INC	FPTR
+	CMPB	R0,#40
+	BEQ	FCHAR
+	CMPB	R0,#11
+	BEQ	FCHAR
+UPPER:	CMPB	R0,#'a
+	BLO	UPPER1
+	CMPB	R0,#'z
+	BHI	UPPER1
+	SUB	#40,R0
+UPPER1:	RTS	PC
+
+FDIGIT:	JSR	PC,FCHAR		; the same; C is set, and it is still
+	CMPB	R0,#'0			; there, if it is not a digit
+	BLO	1$
+	CMPB	R0,#'9+1
+	BHIS	1$
+	CLC
+	RTS	PC
+1$:	TSTB	R0
+	BEQ	2$
+	DEC	FPTR
+2$:	SEC
+	RTS	PC
+
+FNUM:	CLR	R2			; R2 := number that begins with R0
+1$:	SUB	#'0,R0
+	ASL	R2
+	ADD	R2,R0
+	ASL	R2
+	ASL	R2
+	ADD	R0,R2
+	JSR	PC,FDIGIT
+	BCC	1$
+	RTS	PC
+
+	.SBTTL	OUTPUT OF NUMBERS AND TEXT
+
+; One element by the code of the format
+
+FMTOUT:	MOV	FCODE,R0
+	CMPB	R0,#'I
+	BEQ	OUTINT
+	CMPB	R0,#'A
+	BEQ	OUTA
+	CMPB	R0,#'L
+	BEQ	OUTL
+	CMPB	R0,#'O
+	BNE	1$
+	JMP	OUTOCT
+1$:	JMP	OUTREA
+
+OUTINT:	JSR	PC,WIDTH7
+	JSR	PC,GETINT
+	MOV	#FIELD,R2
+	JSR	PC,PUTDEC
+
+; Put the text from FIELD up to R2 at the right end of the field.
+
+OUTFLD:	MOV	#FIELD,R1
+	SUB	R1,R2
+	MOV	FWIDTH,R3
+	SUB	R2,R3
+	BLT	3$
+	BEQ	2$
+1$:	MOV	#40,R0
+	JSR	PC,PUTC
+	DEC	R3
+	BNE	1$
+2$:	DEC	R2
+	BMI	5$
+	MOVB	(R1)+,R0
+	JSR	PC,PUTC
+	BR	2$
+3$:	MOV	FWIDTH,R3		; it does not fit
+	BEQ	5$
+4$:	MOV	#'*,R0
+	JSR	PC,PUTC
+	DEC	R3
+	BNE	4$
+5$:	RTS	PC
+
+WIDTH7:	TST	FWIDTH
+	BGT	1$
+	MOV	#7,FWIDTH
+1$:	RTS	PC
+
+OUTL:	TST	FWIDTH
+	BGT	1$
+	MOV	#2,FWIDTH
+1$:	MOV	#FIELD,R2
+	MOVB	#'F,(R2)
+	JSR	PC,GETINT
+	TST	R0
+	BEQ	2$
+	MOVB	#'T,(R2)
+2$:	INC	R2
+	BR	OUTFLD
+
+OUTA:	MOV	FWIDTH,R3
+	BGT	1$
+	MOV	ESIZ,R3
+1$:	MOV	EADR,R1
+	MOV	ESIZ,R2
+2$:	CMP	R3,R2
+	BLE	3$
+	MOV	#40,R0
+	JSR	PC,PUTC
+	DEC	R3
+	BR	2$
+3$:	MOVB	(R1)+,R0
+	JSR	PC,PUTC
+	DEC	R3
+	BNE	3$
+	RTS	PC
+
+OUTOCT:	JSR	PC,WIDTH7
+	JSR	PC,GETWRD
+	MOV	#FIELD,R2
+	MOV	#30,R3			; becomes 60 or 61, a digit
+	ASL	R0
+	ROLB	R3
+1$:	MOVB	R3,(R2)+
+	CMP	R2,#FIELD+6
+	BHIS	3$
+	MOV	#306,R3			; three times, and it is a digit
+2$:	ASL	R0
+	ROLB	R3
+	BCS	2$
+	BR	1$
+3$:	BR	OUTFLD
+
+; The value of the element as a whole number in R0
+
+GETINT:	MOV	EADR,R1
+	CMP	ETYP,#T.REAL
+	BNE	GETWRD
+	MOV	(R1)+,R0
+	MOV	(R1),R1
+	JMP	FPFIX
+GETWRD:	MOV	EADR,R1
+	CMP	ETYP,#T.BYTE
+	BEQ	1$
+	MOV	(R1),R0
+	RTS	PC
+1$:	MOVB	(R1),R0
+	RTS	PC
+
+GETREA:	MOV	EADR,R2			; as a real number in R0, R1
+	CMP	ETYP,#T.REAL
+	BNE	1$
+	MOV	(R2)+,R0
+	MOV	(R2),R1
+	RTS	PC
+1$:	JSR	PC,GETINT
+	JMP	FPFLT
+
+; Write R0 as a decimal number at R2.
+
+PUTDEC:	TST	R0
+	BPL	1$
+	MOVB	#'-,(R2)+
+	NEG	R0
+1$:	MOV	#POWERS,R1
+	CLR	R3			; a digit yet?
+2$:	MOVB	#'0,(R2)
+3$:	CMP	R0,(R1)
+	BLO	4$
+	SUB	(R1),R0
+	INCB	(R2)
+	INC	R3
+	BR	3$
+4$:	TST	R3
+	BNE	5$
+	CMP	(R1),#1
+	BNE	6$
+5$:	INC	R2
+6$:	TST	(R1)+
+	TST	(R1)
+	BNE	2$
+	RTS	PC
+
+POWERS:	.WORD	10000.,1000.,100.,10.,1,0
+
+; Real numbers
+
+OUTREA:	TST	FWIDTH
+	BGT	1$
+	MOV	#15.,FWIDTH
+	MOV	#7,FDEC
+1$:	CMP	FDEC,#30.
+	BLOS	2$
+	MOV	#30.,FDEC
+2$:	JSR	PC,GETREA
+	CLR	NEGAT
+	TST	R0
+	BPL	5$
+	INC	NEGAT
+5$:	CLR	DEXP			; the number is 0.ddd * 10**DEXP
+	MOV	#1,ISZERO
+	BIT	#77600,R0
+	BEQ	6$
+	CLR	ISZERO
+	JSR	PC,FPSCAL
+	MOV	R0,DEXP
+6$:	MOV	FCODE,R0
+	CMPB	R0,#'F
+	BEQ	OUTF
+	CMPB	R0,#'G
+	BEQ	OUTG
+	JMP	OUTE
+
+; F: DEXP + scale + decimals is the number of digits
+
+OUTF:	ADD	SCALEF,DEXP
+	MOV	DEXP,R3
+	ADD	FDEC,R3
+	JSR	PC,DIGITS
+	JSR	PC,FIXED
+	JSR	PC,TIGHT
+	JMP	OUTFLD
+
+; G: F with 4 blanks if 0.1 <= the number < 10**decimals. The number must be
+; rounded to see that.
+
+OUTG:	MOV	FDEC,R3
+	JSR	PC,DIGITS
+	MOV	DEXP,R0			; (0 for a zero: all decimals)
+	BMI	OUTE1
+	CMP	R0,FDEC
+	BGT	OUTE1
+	MOV	FDEC,-(SP)
+	SUB	R0,FDEC
+	SUB	#4,FWIDTH
+	JSR	PC,FIXED
+	JSR	PC,TIGHT
+	JSR	PC,OUTFLD
+	ADD	#4,FWIDTH
+	MOV	(SP)+,FDEC
+	MOV	#4,R3
+2$:	MOV	#40,R0
+	JSR	PC,PUTC
+	DEC	R3
+	BNE	2$
+	RTS	PC
+OUTE1:	JSR	PC,GETREA		; the digits are gone: once more
+	JSR	PC,FPSCAL
+	MOV	R0,DEXP
+
+; E: scale digits before the point
+
+OUTE:	MOV	FDEC,R3
+	TST	SCALEF
+	BGT	1$
+	ADD	SCALEF,R3
+	BR	2$
+1$:	INC	R3
+2$:	JSR	PC,DIGITS
+	MOV	DEXP,R5
+	MOV	SCALEF,DEXP
+	SUB	SCALEF,R5
+	TST	ISZERO
+	BEQ	3$
+	CLR	R5
+3$:	MOV	FDEC,-(SP)
+	TST	SCALEF
+	BLE	4$
+	SUB	SCALEF,FDEC
+	INC	FDEC
+4$:	JSR	PC,FIXED
+	MOV	(SP)+,FDEC
+	MOVB	#'E,(R2)
+	CMPB	FCODE,#'D
+	BNE	5$
+	MOVB	#'D,(R2)
+5$:	INC	R2
+	MOVB	#'+,(R2)
+	TST	R5
+	BPL	6$
+	MOVB	#'-,(R2)
+	NEG	R5
+6$:	INC	R2
+	MOVB	#'0,(R2)
+7$:	CMP	R5,#10.
+	BLT	8$
+	SUB	#10.,R5
+	INCB	(R2)
+	BR	7$
+8$:	INC	R2
+	ADD	#'0,R5
+	MOVB	R5,(R2)+
+	JSR	PC,TIGHT
+	JMP	OUTFLD
+
+; Make R3 digits at DIGS; NDIGS is their number. DEXP is corrected if they
+; are rounded up to a power of 10.
+
+DIGITS:	CLR	NDIGS
+	TST	ISZERO
+	BNE	3$
+	CMP	R3,#30.
+	BLE	1$
+	MOV	#30.,R3
+1$:	TST	R3
+	BMI	3$
+	MOV	R3,NDIGS
+	MOV	#DIGS,R2
+	JSR	PC,FPDIGS
+	TST	R0
+	BEQ	3$
+	INC	DEXP
+	TST	NDIGS
+	BNE	3$
+	INC	NDIGS
+3$:	RTS	PC
+
+; Write the digits to FIELD with FDEC decimals; the point stands after digit
+; DEXP. R2 is the end.
+
+FIXED:	MOV	#FIELD,R2
+	TST	NEGAT
+	BEQ	1$
+	TST	NDIGS			; no sign for a zero
+	BEQ	1$
+	MOVB	#'-,(R2)+
+1$:	CLR	R1			; the next digit
+	MOV	DEXP,R3
+	BGT	2$
+	MOVB	#'0,(R2)+
+	BR	3$
+2$:	CMP	R3,#38.
+	BHI	4$			; can not be: a wrong number
+21$:	JSR	PC,NXTDIG
+	DEC	R3
+	BNE	21$
+3$:	MOVB	#'.,(R2)+
+	MOV	FDEC,R4
+	BLE	4$
+31$:	TST	R3			; zeros after the point
+	BPL	32$
+	INC	R3
+	MOVB	#'0,(R2)+
+	BR	33$
+32$:	JSR	PC,NXTDIG
+33$:	DEC	R4
+	BNE	31$
+4$:	RTS	PC
+
+NXTDIG:	MOVB	#'0,(R2)
+	CMP	R1,NDIGS
+	BHIS	1$
+	MOVB	DIGS(R1),(R2)
+	INC	R1
+1$:	INC	R2
+	RTS	PC
+
+; If the field is too long by one, leave out the 0 before the point.
+
+TIGHT:	MOV	R2,R0
+	SUB	#FIELD,R0
+	CMP	R0,FWIDTH
+	BLE	3$
+	MOV	#FIELD,R1
+	CMPB	(R1),#'-
+	BNE	1$
+	INC	R1
+1$:	CMPB	(R1),#'0
+	BNE	3$
+	CMPB	1(R1),#'.
+	BNE	3$
+2$:	MOVB	1(R1),(R1)+
+	CMP	R1,R2
+	BLO	2$
+	DEC	R2
+3$:	RTS	PC
+
+	.SBTTL	INPUT OF NUMBERS AND TEXT
+
+FMTIN:	MOV	FCODE,R0
+	CMPB	R0,#'Q
+	BNE	1$
+	MOV	RLEN,R0			; characters that are left
+	SUB	RPOS,R0
+	BPL	11$
+	CLR	R0
+11$:	JMP	STOINT
+1$:	CMPB	R0,#'A
+	BEQ	INA
+	TST	FWIDTH
+	BGT	2$
+	JSR	PC,WIDTH7
+	CMPB	FCODE,#'I
+	BEQ	2$
+	CMPB	FCODE,#'O
+	BEQ	2$
+	MOV	#15.,FWIDTH
+2$:	MOV	RPOS,R1			; the field: CPTR, CLEFT
+	MOV	RLEN,R0
+	SUB	R1,R0
+	ADD	FWIDTH,RPOS
+	ADD	RBEG,R1
+	MOV	R1,CPTR
+	CMP	R0,FWIDTH
+	BLE	3$
+	MOV	FWIDTH,R0
+3$:	MOV	R0,CLEFT
+	MOV	FCODE,R0
+CONV:	CMPB	R0,#'I
+	BEQ	ININT
+	CMPB	R0,#'O
+	BEQ	INOCT
+	CMPB	R0,#'L
+	BEQ	INLOG
+	CMPB	R0,#'G
+	BNE	1$
+	CMP	ETYP,#T.REAL
+	BEQ	1$
+	CMP	ETYP,#T.LOG
+	BEQ	INLOG
+	BR	ININT
+1$:	JMP	INREAL
+
+INA:	MOV	FWIDTH,R3
+	BGT	1$
+	MOV	ESIZ,R3
+1$:	MOV	EADR,R1
+	MOV	ESIZ,R2
+2$:	CMP	R3,R2			; too many: the last ones
+	BLE	3$
+	INC	RPOS
+	DEC	R3
+	BR	2$
+3$:	MOV	RPOS,R0
+	INC	RPOS
+	CMP	R0,RLEN
+	BHIS	4$
+	ADD	RBEG,R0
+	MOVB	(R0),(R1)+
+	BR	5$
+4$:	MOVB	#40,(R1)+
+5$:	DEC	R2
+	DEC	R3
+	BNE	3$
+6$:	DEC	R2			; too few: blanks
+	BMI	7$
+	MOVB	#40,(R1)+
+	BR	6$
+7$:	RTS	PC
+
+INLOG:	CLR	R1
+1$:	JSR	PC,NCHAR
+	BCS	2$
+	CMPB	R0,#'.
+	BEQ	1$
+	CMPB	R0,#40
+	BEQ	1$
+	JSR	PC,UPPER
+	CMPB	R0,#'T
+	BNE	2$
+	COM	R1
+2$:	MOV	R1,R0
+	BR	STOINT
+
+ININT:	MOV	#10.,R4
+	BR	INNUM
+INOCT:	MOV	#8.,R4
+INNUM:	CLR	R1			; the number
+	CLR	R2			; its sign
+	CLR	R3			; anything yet?
+1$:	JSR	PC,NCHAR
+	BCS	INNUM1
+	CMPB	R0,#40
+	BNE	2$
+	TST	R3
+	BEQ	1$
+	MOV	#'0,R0			; blanks behind a digit are zeros
+2$:	CMPB	R0,#'+
+	BEQ	3$
+	CMPB	R0,#'-
+	BNE	4$
+	INC	R2
+3$:	TST	R3
+	BNE	BADNUM
+	INC	R3
+	BR	1$
+4$:	INC	R3
+	SUB	#'0,R0
+	BMI	BADNUM
+	CMP	R0,R4
+	BHIS	BADNUM
+	MOV	R1,-(SP)		; * 10 or 8
+	ASL	R1
+	ASL	R1
+	CMP	R4,#8.
+	BEQ	41$
+	BIT	#160000,(SP)
+	BNE	TOOBIG
+	ADD	(SP),R1
+	BMI	TOOBIG
+41$:	TST	(SP)+
+	ASL	R1
+	ADD	R0,R1
+	BCS	TOOBIG
+	CMP	R4,#8.
+	BEQ	1$
+	TST	R1
+	BPL	1$
+	CMP	R1,#100000		; only -32768
+	BNE	TOOBIG
+	TST	R2
+	BNE	1$
+TOOBIG:	MOV	#MBIG,R1
+	JMP	$IOER
+BADNUM:	MOV	#MBADC,R1
+	JMP	$IOER
+INNUM1:	MOV	R1,R0
+	TST	R2
+	BEQ	STOINT
+	NEG	R0
+
+; Put the whole number R0 into the element.
+
+STOINT:	MOV	EADR,R1
+	CMP	ETYP,#T.REAL
+	BEQ	2$
+	CMP	ETYP,#T.BYTE
+	BEQ	3$
+	MOV	R0,(R1)
+	CMP	ETYP,#T.INT4
+	BNE	1$
+	CLR	2(R1)
+	TST	R0
+	BPL	1$
+	COM	2(R1)
+1$:	RTS	PC
+2$:	JSR	PC,FPFLT
+	MOV	R1,R2
+	MOV	EADR,R1
+	MOV	R0,(R1)+
+	MOV	R2,(R1)
+	RTS	PC
+3$:	MOVB	R0,(R1)
+	RTS	PC
+
+INREAL:	JSR	PC,FPRZER
+	CLR	NEGAT
+	CLR	POINT			; not 0 after the point
+	CLR	DEXP
+	CLR	EXPN
+	CLR	EXPNEG
+	CLR	ANY
+1$:	JSR	PC,NCHAR
+	BCS	10$
+	CMPB	R0,#40
+	BNE	2$
+	TST	ANY
+	BEQ	1$
+	MOV	#'0,R0
+2$:	CMPB	R0,#'.
+	BNE	3$
+	TST	POINT
+	BNE	BADNUM
+	INC	POINT
+	INC	ANY
+	BR	1$
+3$:	CMPB	R0,#'0
+	BLO	4$
+	CMPB	R0,#'9
+	BHI	5$
+	INC	ANY
+	SUB	#'0,R0
+	JSR	PC,FPRDIG
+	TST	POINT
+	BEQ	1$
+	DEC	DEXP
+	BR	1$
+4$:	TST	ANY			; a sign: of the number or the exponent
+	BNE	7$
+	CMPB	R0,#'+
+	BEQ	41$
+	CMPB	R0,#'-
+	BNE	BADNUM
+	INC	NEGAT
+41$:	INC	ANY
+	BR	1$
+5$:	JSR	PC,UPPER
+	CMPB	R0,#'E
+	BEQ	6$
+	CMPB	R0,#'D
+	BNE	BADNUM
+6$:	JSR	PC,NCHAR
+	BCS	9$
+7$:	CMPB	R0,#40
+	BEQ	6$
+	CMPB	R0,#'+
+	BEQ	6$
+	CMPB	R0,#'-
+	BNE	8$
+	INC	EXPNEG
+	BR	6$
+8$:	SUB	#'0,R0
+	BMI	81$
+	CMP	R0,#9.
+	BHI	81$
+	MOV	EXPN,R1
+	CMP	R1,#100.
+	BGT	6$
+	ASL	R1
+	ADD	R1,R0
+	ASL	R1
+	ASL	R1
+	ADD	R0,R1
+	MOV	R1,EXPN
+	BR	6$
+81$:	JMP	BADNUM
+9$:	TST	EXPNEG
+	BEQ	91$
+	NEG	EXPN
+91$:	ADD	EXPN,DEXP
+	BR	11$
+10$:	SUB	SCALEF,DEXP		; only without exponent
+11$:	TST	POINT
+	BNE	12$
+	CMP	FORMAT,#1
+	BEQ	12$
+	SUB	FDEC,DEXP
+12$:	MOV	DEXP,R0
+	JSR	PC,FPREND
+	TST	NEGAT
+	BEQ	13$
+	TST	R0
+	BEQ	13$
+	ADD	#100000,R0
+13$:	MOV	EADR,R2
+	CMP	ETYP,#T.REAL
+	BNE	14$
+	MOV	R0,(R2)+
+	MOV	R1,(R2)
+	RTS	PC
+14$:	JSR	PC,FPFIX
+	JMP	STOINT
+
+; The next character of the field to R0. C is set at its end. A comma ends
+; the field early.
+
+NCHAR:	DEC	CLEFT
+	BMI	1$
+	MOVB	@CPTR,R0
+	INC	CPTR
+	CMPB	R0,#11
+	BNE	2$
+	MOV	#40,R0
+2$:	CMPB	R0,#',
+	BEQ	3$
+	CLC
+	RTS	PC
+3$:	MOV	CPTR,RPOS
+	SUB	RBEG,RPOS
+1$:	CLR	CLEFT
+	SEC
+	RTS	PC
+
+	.SBTTL	WITHOUT FORMAT CODES: LIST-DIRECTED
+
+LSTOUT:	MOV	ETYP,R2
+	CLR	SCALEF
+	MOVB	LWIDTH(R2),FWIDTH
+	BNE	1$
+	MOV	ESIZ,FWIDTH
+	INC	FWIDTH
+1$:	TST	RPOS			; is there room in the line?
+	BEQ	2$
+	MOV	RPOS,R0
+	ADD	FWIDTH,R0
+	CMP	R0,#80.
+	BLE	3$
+	MOV	R2,-(SP)
+	JSR	PC,NEWREC
+	MOV	(SP)+,R2
+2$:	MOV	#40,R0
+	JSR	PC,PUTC
+3$:	MOVB	LCODE(R2),R0
+	MOV	R0,FCODE
+	CMP	R2,#T.STR
+	BNE	4$
+	DEC	FWIDTH
+	CMP	RPOS,#1			; a blank before a text
+	BEQ	4$
+	MOV	#40,R0
+	JSR	PC,PUTC
+4$:	MOV	#7,FDEC
+	CMP	R2,#T.REAL
+	BNE	5$
+	MOV	#1,SCALEF
+5$:	JMP	FMTOUT
+
+LWIDTH:	.BYTE	0,7,15.,2,5,7,0,0
+LCODE:	.ASCII	/ IGLIIA /
+
+; Input: numbers with commas or blanks between them; n*value; / is the end
+
+LSTIN:	TST	LSTOP
+	BEQ	1$
+	RTS	PC
+1$:	TST	LREPT
+	BEQ	2$
+	DEC	LREPT
+	BR	20$
+2$:	JSR	PC,LCHAR		; skip blanks and new lines
+	BCC	3$
+	JSR	PC,RDREC
+	BR	2$
+3$:	CMPB	R0,#40
+	BEQ	2$
+	CMPB	R0,#11
+	BEQ	2$
+	CMPB	R0,#'/
+	BNE	4$
+	INC	LSTOP
+	RTS	PC
+4$:	CLR	TOKLEN
+	CLR	QUOTE
+	CMPB	R0,#',			; nothing: the variable stays as it is
+	BEQ	14$
+	CMPB	R0,#''
+	BNE	6$
+	INC	QUOTE
+5$:	JSR	PC,LCHAR
+	BCS	14$
+	CMPB	R0,#''
+	BNE	51$
+	JSR	PC,LCHAR
+	BCS	14$
+	CMPB	R0,#''
+	BEQ	51$
+	DEC	RPOS
+	BR	12$
+51$:	JSR	PC,TOKADD
+	BR	5$
+6$:	CMPB	R0,#'*			; what came before it is a number
+	BNE	7$
+	MOV	#TOKEN,CPTR
+	MOV	TOKLEN,CLEFT
+	MOV	EADR,-(SP)
+	MOV	ETYP,-(SP)
+	MOV	#LREPT,EADR
+	MOV	#T.INT,ETYP
+	JSR	PC,ININT
+	DEC	LREPT
+	MOV	(SP)+,ETYP
+	MOV	(SP)+,EADR
+	JSR	PC,LCHAR
+	BCS	14$
+	CMPB	R0,#40
+	BEQ	13$
+	BR	4$
+7$:	JSR	PC,TOKADD
+	JSR	PC,LCHAR
+	BCS	14$
+	CMPB	R0,#40
+	BEQ	12$
+	CMPB	R0,#11
+	BEQ	12$
+	CMPB	R0,#',
+	BEQ	14$
+	CMPB	R0,#'/
+	BNE	6$
+	DEC	RPOS
+	BR	14$
+12$:	JSR	PC,LCHAR		; blanks, and a comma, after the value
+	BCS	14$
+	CMPB	R0,#40
+	BEQ	12$
+	CMPB	R0,#',
+	BEQ	14$
+13$:	DEC	RPOS
+14$:
+20$:	MOV	RPOS,-(SP)
+	TST	QUOTE
+	BNE	22$
+	TST	TOKLEN
+	BEQ	21$
+	MOV	#TOKEN,CPTR
+	MOV	TOKLEN,CLEFT
+	MOV	#'G,R0
+	JSR	PC,CONV
+21$:	MOV	(SP)+,RPOS
+	RTS	PC
+22$:	MOV	EADR,R1			; a text
+	MOV	#TOKEN,R2
+	MOV	TOKLEN,R3
+	MOV	ESIZ,R4
+23$:	MOVB	#40,(R1)
+	DEC	R3
+	BMI	24$
+	MOVB	(R2)+,(R1)
+24$:	INC	R1
+	DEC	R4
+	BNE	23$
+	BR	21$
+
+LCHAR:	MOV	RPOS,R0
+	CMP	R0,RLEN
+	BHIS	1$
+	INC	RPOS
+	ADD	RBEG,R0
+	MOVB	(R0),R0
+	CLC
+	RTS	PC
+1$:	SEC
+	RTS	PC
+
+TOKADD:	MOV	TOKLEN,R1
+	CMP	R1,#40.
+	BHIS	1$
+	MOVB	R0,TOKEN(R1)
+	INC	TOKLEN
+1$:	RTS	PC
+
+	.SBTTL	VARIABLES
+
+	.PSECT	OTS$D,RW,D,LCL,REL,CON
+
+$HPTR::	.WORD	0			; the free memory begins here
+HTOP:	.WORD	0			; and ends here
+$EIS::	.WORD	0			; 1: there is a MUL instruction
+PENDL:	.WORD	0			; see $PENDU
+LUBS:	.WORD	0			; the open units
+FREEL:	.WORD	0			; blocks of closed units
+CHANS:	.WORD	0			; channels in use, a bit for each
+$TTYCO::.WORD	0			; see WRREC
+$GRAF::	.WORD	0			; the console, a 4010, is drawing
+FAILED:	.WORD	0
+AREA:	.BLKW	6
+DSTAT:	.BLKW	4
+
+$INIO::	.WORD	0			; not 0 during READ and the like
+INCORE:	.WORD	0			; not 0: ENCODE or DECODE
+$RFLAG::	.WORD	0			; not 0: reading
+$UNIT::	.WORD	0
+RECNO:	.WORD	0
+FORMAT:	.WORD	0
+ENDLAB:	.WORD	0
+$ERRL::.WORD	0
+$IOSP::	.WORD	0
+LUB:	.WORD	0
+RLEFT:	.WORD	0			; bytes left in, or written to, a
+HBLK:	.WORD	0			; record without format; its start
+HPOS:	.WORD	0
+
+OPTS:					; for $OPENU
+O.NAME::.BLKW	4			; device, file and type, or 0
+O.TYPE::.WORD	0			; 0 NEW, 1 OLD, 2 SCRATCH, 3 UNKNOWN
+O.FLAG::.WORD	0			; for L.FLAG
+O.SIZE::.WORD	0			; blocks for a new file
+O.RECL::.WORD	0
+O.MAXR::.WORD	0
+O.ASSV::.WORD	0
+O.APP::	.WORD	0			; 1: APPEND
+O.CC::	.WORD	0			; 1 FORTRAN, 2 LIST, 3 NONE
+OPTEND:
+
+RBEG:	.WORD	0			; the record: see NEWREC
+RLEN:	.WORD	0
+RCAP:	.WORD	0
+RPOS:	.WORD	0
+
+FPTR:	.WORD	0			; where we are in the format
+FITEM:	.WORD	0			; the start of this item
+FBACK:	.WORD	0			; where it goes on after its end
+FBACKL:	.WORD	0			;   and the LEVEL there
+FUSED:	.WORD	0			; a code for data since then
+LEVEL:	.WORD	0			; parentheses * 4
+FSTACK:	.BLKW	2*LEVELS		; start and count of each
+FREPT:	.WORD	0			; the same code so many times more
+FCODE:	.WORD	0
+FWIDTH:	.WORD	0
+FDEC:	.WORD	0
+FNEG:	.WORD	0
+FDOL:	.WORD	0			; $: no new line
+SCALEF:	.WORD	0
+ATIOE:	.WORD	0
+
+EADR:	.WORD	0			; the element
+ECNT:	.WORD	0
+ETYP:	.WORD	0
+ESIZ:	.WORD	0
+
+NEGAT:	.WORD	0			; conversion of numbers
+ISZERO:	.WORD	0
+DEXP:	.WORD	0
+NDIGS:	.WORD	0
+POINT:	.WORD	0
+EXPN:	.WORD	0
+EXPNEG:	.WORD	0
+ANY:	.WORD	0
+CPTR:	.WORD	0
+CLEFT:	.WORD	0
+
+LSTOP:	.WORD	0			; list-directed input
+LREPT:	.WORD	0
+QUOTE:	.WORD	0
+TOKLEN:	.WORD	0
+TOKEN:	.BLKB	40.
+DIGS:	.BLKB	32.
+FIELD:	.BLKB	80.
+LINE:	.BLKB	LINMAX
+
+MFATAL:	.ASCII	/?FORTRAN-F-/<200>
+MUNIT:	.ASCII	/Unit /<200>
+MSTOP:	.ASCII	/STOP -- /<200>
+MPAUSE:	.ASCII	/PAUSE -- /<200>
+NOTHIN:	.BYTE	0
+MEOF:	.ASCIZ	/End of the file/
+MREAD:	.ASCIZ	/Error in reading the file/
+MWRITE:	.ASCIZ	/Error in writing the file/
+MFULL:	.ASCIZ	/The file is full/
+MBADU:	.ASCIZ	/Units are 1 to 99/
+MNODEV:	.ASCIZ	/There is no such device/
+MCHANS:	.ASCIZ	/Too many files/
+MNOFIL:	.ASCIZ	/File not found/
+MNOROO:	.ASCIZ	/No room for the file/
+MNOMEM:	.ASCIZ	/Not enough memory for a file/
+MRONLY:	.ASCIZ	/The file is only for reading/
+MDIR:	.ASCIZ	/A file for direct access needs a record number/
+MSEQ:	.ASCIZ	/Not a file for direct access/
+MRECNO:	.ASCIZ	/There is no such record/
+MUNF:	.ASCIZ	/The terminal needs a format/
+MLONG:	.ASCIZ	/The record is too short for the list/
+MFORM:	.ASCIZ	/Error in a format/
+MDEEP:	.ASCIZ	/Too many parentheses in a format/
+MNOCOD:	.ASCIZ	/Nothing in the format for the data/
+MBIG:	.ASCIZ	/Integer too large/
+MBADC:	.ASCIZ	/Wrong character in a number/
+	.EVEN
+
+	.END
