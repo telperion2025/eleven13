@@ -74,9 +74,11 @@ jobs:
         run: uv sync --extra dev && uv run pytest pdp11/tests/test_pascal_port.py
       - name: Windows and pseudo-terminals (macOS)
         if: runner.os == 'macOS'
-        run: uv run pytest -rs pdp11/tests/test_session.py pdp11/tests/test_tek4010.py pdp11/tests/test_windows.py
+        timeout-minutes: 5
+        run: uv run pytest -v -rs -o faulthandler_timeout=100 pdp11/tests/test_session.py pdp11/tests/test_tek4010.py pdp11/tests/test_windows.py
       - name: Eleven13.app opens the start window (macOS)
         if: runner.os == 'macOS'
+        timeout-minutes: 3
         run: |
           open Eleven13.app
           sleep 20
