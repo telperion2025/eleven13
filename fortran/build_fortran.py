@@ -113,12 +113,13 @@ def compile_fortran(compiler: bytes, name: str, source: bytes) -> bytes:
 
 
 def make_library(objects: dict[str, bytes]) -> bytes:
+    """LIBR is left waiting at its prompt: the library is closed by then, and the console
+    takes the CTRL/C that would end LIBR as its BREAK key."""
     names = list(objects)
     commands = [("R LIBR", "\n*")]
     for i in range(0, len(names), 4):
         old = [] if i == 0 else ["FORLIB"]
         commands.append((f"FORLIB={','.join([*old, *names[i:i + 4]])}", "\n*"))
-    commands.append(("\x03", "\n."))
     return on_rt11({f"{name}.OBJ": content for name, content in objects.items()},
                    commands, "FORLIB.OBJ")
 
