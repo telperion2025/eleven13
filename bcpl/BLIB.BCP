@@ -274,7 +274,9 @@ $)
 
 AND RANDSEED(N) BE SEED := N
 
-AND RANDOM(N) = VALOF           // 1 to N
+// 1 to N. It depends on the high bits, because the low ones repeat soon.
+
+AND RANDOM(N) = VALOF
 $( SEED := SEED*25173 + 13849
-   RESULTIS ((SEED>>1) REM N) + 1
+   RESULTIS MULDIV((SEED>>1) REM 32767, N, 32767) + 1
 $)

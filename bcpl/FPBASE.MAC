@@ -1,0 +1,1 @@
+FPBASE	= 1		; tells BCPLRT that FPMATH and FPBCPL follow it

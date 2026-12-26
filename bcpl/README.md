@@ -52,7 +52,7 @@ Compile it and run it:
 
 ## Demos
 
-HELLO and QUEENS write text. SPIRO, SURF and TREE draw on a Tektronix 4010; TREE lets you plant trees with the crosshair. They are on the floppy ready to run, for example `RUN DX0:QUEENS`.
+HELLO, QUEENS and REALS write text. SPIRO, SURF and TREE draw on a Tektronix 4010; TREE lets you plant trees with the crosshair. They are on the floppy ready to run, for example `RUN DX0:QUEENS`.
 
 The drawing library `TEK.BCP` uses the 4010 on the second serial line, at 176500, if the machine has one there. Otherwise it draws on the console, which must then be a 4010. The emulator's own 4010 window, with `--console 4010` and `--line2 4010`, comes with pull request 20.
 
@@ -69,7 +69,7 @@ These points may surprise you:
 - If a call leaves arguments out, do not assign to those parameters. There is room for them only if the compiler already knew the procedure, and never in a call through a global.
 - An index is not checked, and neither is an address.
 
-Not included: floating point, `SLCT` and `OF`, conditional compilation, `<>`, and assignments such as `+:=`.
+Not included: real numbers as part of the language (but see below), `SLCT` and `OF`, conditional compilation, `<>`, and assignments such as `+:=`.
 
 At a syntax error the compiler stops. It lists up to 20 other errors, with their lines, and then makes no program. A program stops with a message if it divides by zero, runs out of stack or calls a global that has no value.
 
@@ -90,6 +90,32 @@ At a syntax error the compiler stops. It lists up to 20 other errors, with their
 | Other | `MULDIV(A,B,C)` is A\*B/C with a long product; `RANDOM(N)` is 1 to N; `RANDSEED TIME APTOVEC LEVEL LONGJUMP STOP ABORT` |
 
 `TEK.BCP` has `ERASE MOVETO DRAWTO PLOTTEXT CROSSHAIR SINE COSINE`. Its first lines explain them. Put `GET "TEK"` after `GET "LIBHDR"`.
+
+## Real numbers
+
+A real number is a vector of two words, and procedures do the arithmetic. It has about 7 decimal digits, in DEC's own format.
+
+```bcpl
+GET "LIBHDR"
+GET "FLT"
+
+LET START() BE
+$( LET X, Y = VEC 1, VEC 1
+   FSET(X, "2.0")
+   FSQRT(X, Y)
+   WRITEFP(Y, 10, 5)
+   NEWLINE()
+$)
+```
+
+The first lines of `FLT.BCP` explain the procedures. Copy `FLT.BCP` and `BCPLFP.SAV` to SY: too, and name that run time system when you compile. It is 2.7 KB larger than the other one.
+
+```text
+.R BCPL
+*ROOT=ROOT,SY:BCPLFP.SAV
+```
+
+The arithmetic uses the FIS instructions of the 11/03 or the FP11 processor of the 11/70 and 11/94, and otherwise subroutines. All give the same results. The demo REALS prints a table.
 
 ## Where it runs
 
@@ -117,12 +143,13 @@ python3 bcpl/rt11disk.py get my.rx01 SQUARE.BCP
 |---|---|
 | `BCPL.BCP`, `BCPLB.BCP` | the compiler; the second is the code generator |
 | `BCPLRT.MAC` | the run time system, in MACRO-11 |
+| `../fortran/FPMATH.MAC`, `FPBCPL.MAC`, `FPBASE.MAC` | the arithmetic with real numbers, and what connects it to BCPL. They are not on the floppy |
 | `BLIB.BCP`, `LIBHDR.BCP` | the library, and its declarations |
-| `TEK.BCP`, `demos/` | drawing library and demos |
+| `TEK.BCP`, `FLT.BCP`, `demos/` | drawing library, procedures for real numbers, demos |
 | `bootstrap.py` | runs the compiler on your computer, by translating BCPL to Python |
 | `build.py` | makes `bcpl.rx01` from all of these |
 
-After a change, run `uv run python bcpl/build.py`. RT-11's own MACRO assembles the run time system on the emulated 11/03, which takes most of the minute. With `--check`, the 11/03 also compiles the compiler, and the result must be the same as the one made on your computer.
+After a change, run `uv run python bcpl/build.py`. RT-11's own MACRO assembles the run time system on the emulated 11/03, which takes most of the time, a minute or two. With `--check`, the 11/03 also compiles the compiler, and the result must be the same as the one made on your computer.
 
 On the PDP-11 alone, with the floppy in DX0: and an empty one in DX1:, this compiles the compiler:
 
