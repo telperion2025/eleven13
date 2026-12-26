@@ -1,0 +1,1471 @@
+// BCPLB: the second half of the BCPL compiler, which translates the trees.
+
+// ----------------------------------------------------------- declarations
+
+AND DECLARE(N, KIND, VALUE) = VALOF             // in a block
+$( LET D = LIST3(N!2, N, ENV)
+   D := LIST3(KIND, VALUE, PROC)
+   ENV := D
+   N!2 := D
+   RESULTIS D
+$)
+
+AND UNDECLARE(OLD) BE UNTIL ENV=OLD DO
+$( ENV!4!2 := ENV!3
+   ENV := ENV!5
+$)
+
+AND DECLOUTER(N, KIND, VALUE, ARGS) = VALOF     // outside all procedures
+$( LET D = NEWPERM(KIND=K.FN -> 3, 2)
+   D!0, D!1 := KIND, VALUE
+   IF KIND=K.FN DO D!2 := ARGS
+   N!2 := D
+   RESULTIS D
+$)
+
+AND LENGTH(L) = VALOF
+$( LET N = 0
+   UNTIL L=0 DO
+   $( N := N+1
+      L := L!1
+   $)
+   RESULTIS N
+$)
+
+// ------------------------------------------------------- simplify a tree
+
+// The result is the tree with declarations in place of names, and with
+// all that can be computed now computed. FOLD does not go into VALOF.
+
+AND FOLD(T) = VALOF
+$( LET OP, A, B = !T, 0, 0
+   SWITCHON OP INTO
+   $( DEFAULT:       RESULTIS T
+
+      CASE S.NAME:
+         A := T!2
+         IF A=0 DO                      // perhaps a procedure further on
+         $( A := DECLOUTER(T, K.FN, 0, -CURLINE)
+            RESULTIS A
+         $)
+         IF (!A=K.LOC | !A=K.LAB) & A!2 ~= PROC DO
+         $( ERR("belongs to an outer procedure", T)
+            RESULTIS ZERO
+         $)
+         RESULTIS A
+
+      CASE S.LV:
+         A := FOLD(T!1)
+         IF !A=S.RV RESULTIS A!1
+         IF !A=K.GLO RESULTIS LIST2(S.NUMBER, A!1>>1)
+         UNLESS !A=K.LOC | !A=K.STL DO
+         $( ERR("@ needs a variable", 0)
+            RESULTIS ZERO
+         $)
+         T!1 := A
+         RESULTIS T
+
+      CASE S.RV:
+         T!1 := FOLD(T!1)
+         IF !(T!1)=S.LV RESULTIS T!1!1
+         RESULTIS T
+
+      CASE S.NEG: CASE S.NOT: CASE S.ABS:
+         A := FOLD(T!1)
+         T!1 := A
+         IF !A=S.NUMBER DO
+         $( A := A!1
+            RESULTIS LIST2(S.NUMBER, OP=S.NEG -> -A, OP=S.NOT -> ~A, ABS A)
+         $)
+         IF OP=S.NOT & S.EQ<=!A<=S.LE DO
+         $( !A := !A NEQV 1
+            RESULTIS A
+         $)
+         RESULTIS T
+
+      CASE S.COND:
+         A := FOLD(T!1)
+         IF !A=S.NUMBER RESULTIS FOLD(A!1=0 -> T!3, T!2)
+         T!1, T!2, T!3 := A, FOLD(T!2), FOLD(T!3)
+         RESULTIS T
+
+      CASE S.FNAP:
+         T!1 := FOLD(T!1)
+         A := T!2
+         UNTIL A=0 DO
+         $( !A := FOLD(!A)
+            A := A!1
+         $)
+         RESULTIS T
+
+      CASE S.VEC:
+         ERR("VEC is not allowed here", 0)
+         RESULTIS ZERO
+
+      CASE S.EQ: CASE S.NE: CASE S.LS: CASE S.GE: CASE S.GR: CASE S.LE:
+      CASE S.PLUS: CASE S.MINUS: CASE S.MULT: CASE S.DIV: CASE S.REM:
+      CASE S.LSHIFT: CASE S.RSHIFT: CASE S.LOGAND: CASE S.LOGOR:
+      CASE S.EQV: CASE S.NEQV: CASE S.BYTE:
+   $)
+
+   A, B := FOLD(T!1), FOLD(T!2)
+   IF !A=S.NUMBER DO
+   $( LET SWAP = 0
+      IF !B=S.NUMBER & OP ~= S.BYTE DO
+         UNLESS B!1=0 & (OP=S.DIV | OP=S.REM) RESULTIS
+            LIST2(S.NUMBER, COMPUTE(OP, A!1, B!1))
+      SWITCHON OP INTO                  // the constant goes to the right
+      $( CASE S.LS: CASE S.GR: CASE S.GE: CASE S.LE:
+                     SWAP := OP NEQV 14; ENDCASE
+         CASE S.PLUS: CASE S.MULT: CASE S.LOGAND: CASE S.LOGOR:
+         CASE S.EQ: CASE S.NE:
+                     SWAP := OP
+      $)
+      UNLESS SWAP=0 DO
+      $( LET C = A
+         A, B, OP := B, C, SWAP
+      $)
+   $)
+   IF !B=S.NUMBER DO
+   $( LET N = B!1
+      IF OP=S.MINUS DO
+      $( OP := S.PLUS
+         N := -N
+         B := LIST2(S.NUMBER, N)
+      $)
+      IF OP=S.PLUS & !A=S.PLUS IF !(A!2)=S.NUMBER DO
+      $( N := N + A!2!1
+         B := LIST2(S.NUMBER, N)
+         A := A!1
+      $)
+      IF N=0 & (OP=S.PLUS | OP=S.LSHIFT | OP=S.RSHIFT | OP=S.LOGOR) RESULTIS A
+      IF OP=S.MULT FOR I = 0 TO 14 IF N = (1<<I) DO
+      $( IF I=0 RESULTIS A
+         OP := S.LSHIFT
+         B := LIST2(S.NUMBER, I)
+         BREAK
+      $)
+   $)
+   T!0, T!1, T!2 := OP, A, B
+   RESULTIS T
+$)
+
+AND COMPUTE(OP, A, B) = VALOF SWITCHON OP INTO
+$( CASE S.EQ:     RESULTIS A=B
+   CASE S.NE:     RESULTIS A~=B
+   CASE S.LS:     RESULTIS A<B
+   CASE S.GE:     RESULTIS A>=B
+   CASE S.GR:     RESULTIS A>B
+   CASE S.LE:     RESULTIS A<=B
+   CASE S.PLUS:   RESULTIS A+B
+   CASE S.MINUS:  RESULTIS A-B
+   CASE S.MULT:   RESULTIS A*B
+   CASE S.DIV:    RESULTIS A/B
+   CASE S.REM:    RESULTIS A REM B
+   CASE S.LSHIFT: RESULTIS A<<B
+   CASE S.RSHIFT: RESULTIS A>>B
+   CASE S.LOGAND: RESULTIS A&B
+   CASE S.LOGOR:  RESULTIS A|B
+   CASE S.EQV:    RESULTIS A EQV B
+   DEFAULT:       RESULTIS A NEQV B
+$)
+
+AND CONSTANT(T) = VALOF
+$( LET A = FOLD(T)
+   IF !A=S.NUMBER RESULTIS A!1
+   ERR("a constant is needed", 0)
+   RESULTIS 1
+$)
+
+// Does computing T need a subroutine, which would change all registers?
+
+AND CALLS(T) = VALOF
+$( SWITCHON !T INTO
+$( DEFAULT:       RESULTIS FALSE
+   CASE S.FNAP: CASE S.VALOF: CASE S.MULT: CASE S.DIV: CASE S.REM:
+   CASE S.EQV: CASE S.NEQV:
+                  RESULTIS TRUE
+   CASE S.LSHIFT: CASE S.RSHIFT:
+                  UNLESS !(T!2)=S.NUMBER RESULTIS TRUE
+   CASE S.RV: CASE S.NEG: CASE S.NOT: CASE S.ABS:
+                  T := T!1
+                  LOOP
+   CASE S.COND:   IF CALLS(T!3) RESULTIS TRUE
+   CASE S.EQ: CASE S.NE: CASE S.LS: CASE S.GE: CASE S.GR: CASE S.LE:
+   CASE S.PLUS: CASE S.MINUS: CASE S.LOGAND: CASE S.LOGOR: CASE S.BYTE:
+                  IF CALLS(T!2) RESULTIS TRUE
+                  T := T!1
+$)
+$) REPEAT
+
+AND SAME(A, B) = VALOF          // the same variable or simple expression?
+$( IF A=B RESULTIS TRUE
+   UNLESS !A=!B RESULTIS FALSE
+   SWITCHON !A INTO
+   $( CASE S.NUMBER: RESULTIS A!1=B!1
+      CASE S.PLUS:   UNLESS SAME(A!2, B!2) RESULTIS FALSE
+      CASE S.RV:     A, B := A!1, B!1
+                     LOOP
+      DEFAULT:       RESULTIS FALSE
+   $)
+$) REPEAT
+
+// ------------------------------------------------------ instructions
+
+AND WORD(W) BE UNLESS DEAD DO
+$( CODE!CP := W
+   CP := CP+1
+   IF CP>=FIXP DO SYNERR("this procedure is too large")
+$)
+
+AND FIX(KIND, ARG) BE UNLESS DEAD DO
+$( FIXP := FIXP-3
+   IF CP>=FIXP DO SYNERR("this procedure is too large")
+   FIXP!CODE := CP
+   (FIXP+1)!CODE := KIND
+   (FIXP+2)!CODE := ARG
+$)
+
+AND NEWLAB() = LIST1(0)
+
+AND LAB(L) BE
+$( DEAD := FALSE
+   FIX(F.LAB, L)
+$)
+
+AND BRANCH(OP, L) BE
+$( FIX(F.JUMP, L)
+   WORD(OP)
+   IF OP=BR DO DEAD := TRUE             // until the next label
+$)
+
+// An operand is mode and register, value, and kind of correction.
+
+AND SETV(V, MODE, X, F) BE V!0, V!1, V!2 := MODE, X, F
+
+AND EXTRA(V) BE                 // the word after the instruction, if any
+IF !V>=#60 | !V=IMM | !V=ABSOL DO
+$( LET F = V!2
+   UNLESS F=0 DO FIX(F, V!1)
+   WORD(F=0 -> V!1, 0)
+$)
+
+AND OP1(OP, V) BE
+$( WORD(OP | !V)
+   EXTRA(V)
+$)
+
+AND OP2(OP, V, W) BE
+$( WORD(OP | !V<<6 | !W)
+   EXTRA(V)
+   EXTRA(W)
+$)
+
+AND OPREG(OP, V, R) BE          // the destination is register R
+$( WORD(OP | !V<<6 | R)
+   EXTRA(V)
+$)
+
+AND OPNUM(OP, N, R) BE          // OP #N,R
+$( WORD(OP | IMM<<6 | R)
+   WORD(N)
+$)
+
+AND ISZERO(V) = !V=IMM & V!1=0 & V!2=0
+
+AND MOVE(V, W, B) BE            // B is BYTEOP or 0
+TEST ISZERO(V) THEN OP1(CLR|B, W) OR OP2(MOV|B, V, W)
+
+AND LOADREG(V, R) BE
+TEST ISZERO(V)
+THEN WORD(CLR | R)
+OR   UNLESS !V=R DO OPREG(MOV, V, R)
+
+AND PUSHREG(R) BE
+$( WORD(MOV | R<<6 | PUSH)
+   PUSHD := PUSHD+1
+$)
+
+AND POPREG(R) BE
+$( WORD(MOV | POP<<6 | R)
+   PUSHD := PUSHD-1
+$)
+
+AND CALLHELP(N) BE
+$( WORD(JSR | ABSOL)
+   WORD(HELPER!N)
+$)
+
+// Change an operand into the operand that it points to, for JSR and JMP.
+
+AND INDIRECT(V) BE SWITCHON !V INTO
+$( CASE IMM:   !V := ABSOL; ENDCASE
+   CASE ABSOL: !V := #77
+               V!2 := V!2=0 -> F.REL, F.RELL
+               ENDCASE
+   DEFAULT:    TEST !V<#10
+               THEN !V := !V + #10
+               OR   TEST !V<#20
+               THEN SETV(V, !V + #60, 0, 0)
+               OR   !V := !V + #10
+$)
+
+// ------------------------------------------------- code for expressions
+
+// GEN(T, R) puts the value of T in register R. It may change registers
+// R to 4; the lower ones are in use. When CALLS(T) is true, R is 0.
+
+// If T can be an operand as it is, put it in V.
+
+AND LEAF(T, V) = VALOF
+$( LET M, X, F = IMM, T!1, 0
+   SWITCHON !T INTO
+   $( DEFAULT:       RESULTIS FALSE
+      CASE S.NUMBER: ENDCASE
+      CASE K.LOC:    M := FRAME; ENDCASE
+      CASE K.GLO:    M := ABSOL; ENDCASE
+      CASE K.STL:    M, F := ABSOL, F.ABS; ENDCASE
+      CASE K.FN:     IF X=0 DO X, F := T, F.FWD
+                     ENDCASE
+      CASE K.LF:
+      CASE K.LAB:    F := F.ABS; ENDCASE
+      CASE S.STRING:
+      CASE S.TABLE:  X, F := DATALAB(T), F.WORD
+                     ENDCASE
+      CASE S.LV:     UNLESS !X=K.STL RESULTIS FALSE
+                     X, F := X!1, F.WORD
+                     ENDCASE
+      CASE S.RV:     UNLESS !X=S.NUMBER RESULTIS FALSE
+                     M, X := ABSOL, X!1<<1
+   $)
+   SETV(V, M, X, F)
+   RESULTIS TRUE
+$)
+
+AND DATALAB(T) = VALOF          // strings and tables follow the procedure
+$( IF T!1=0 DO
+   $( T!1 := NEWLAB()
+      T!2 := DATAL
+      DATAL := T
+   $)
+   RESULTIS T!1
+$)
+
+AND ISLEAF(T) = VALOF
+$( LET V = VEC 2
+   RESULTIS LEAF(T, V)
+$)
+
+// The first register that V leaves free, if R was free before.
+
+AND FREE(V, R) = (!V & 7) > 4 | !V=ABSOL | !V=IMM -> R, R+1
+
+// Make V the operand for the variable T, which is a leaf, S.RV or S.BYTE.
+
+AND ADDRESS(T, R, V) BE
+$( LET A, B = T!1, 0
+   IF LEAF(T, V) RETURN
+   TEST !T=S.RV
+   THEN $( UNLESS !A=S.PLUS DO
+           $( GEN(A, R)
+              WORD(ASL | R)
+              SETV(V, #10+R, 0, 0)
+              RETURN
+           $)
+           B := A!2
+           A := A!1
+           IF !B=S.TABLE DO
+           $( LET C = A
+              A, B := B, C
+           $)
+           IF !A=S.TABLE DO
+           $( GEN(B, R)
+              WORD(ASL | R)
+              SETV(V, #60+R, DATALAB(A), F.ABS)
+              RETURN
+           $)
+           IF !B=S.NUMBER DO
+           $( GEN(A, R)
+              WORD(ASL | R)
+              SETV(V, #60+R, B!1<<1, 0)
+              RETURN
+           $)
+           GEN(T!1, R)
+           WORD(ASL | R)
+        $)
+   OR   $( B := T!2
+           IF !A=S.STRING DO
+           $( GEN(B, R)
+              SETV(V, #60+R, DATALAB(A), F.ABS)
+              RETURN
+           $)
+           TEST CALLS(B) | R=4 & NOT ISLEAF(B)
+           THEN $( GEN(B, R)
+                   PUSHREG(R)
+                   GEN(A, R)
+                   WORD(ASL | R)
+                   WORD(ADD | POP<<6 | R)
+                   PUSHD := PUSHD-1
+                $)
+           OR   $( GEN(A, R)
+                   WORD(ASL | R)
+                   IF !B=S.NUMBER DO
+                   $( SETV(V, #60+R, B!1, 0)
+                      IF B!1=0 DO !V := #10+R
+                      RETURN
+                   $)
+                   OPERAND(B, R+1, V)
+                   OPREG(ADD, V, R)
+                $)
+        $)
+   SETV(V, #10+R, 0, 0)
+$)
+
+// Make V an operand with the value of T, if necessary by computing it.
+
+AND OPERAND(T, R, V) BE
+$( IF LEAF(T, V) RETURN
+   TEST !T=S.RV
+   THEN ADDRESS(T, R, V)
+   OR   $( GEN(T, R)
+           SETV(V, R, 0, 0)
+        $)
+$)
+
+// Two operands, for an instruction that uses A before B. Afterwards PUSHD
+// must be put back, because the instruction takes A from the stack.
+
+AND OPERANDS(A, B, R, V, W) BE
+TEST CALLS(B) | R=4 & NOT ISLEAF(B)
+THEN $( UNLESS LEAF(A, V) DO
+        $( OPERAND(A, R, V)
+           OP2(MOV, V, PUSHOP)
+           PUSHD := PUSHD+1
+           SETV(V, POP, 0, 0)
+        $)
+        OPERAND(B, R, W)
+     $)
+OR   $( OPERAND(A, R, V)
+        OPERAND(B, FREE(V, R), W)
+     $)
+
+AND ISBOOL(T) = S.EQ<=!T<=S.LE -> TRUE,
+                !T=S.LOGAND | !T=S.LOGOR -> ISBOOL(T!1) & ISBOOL(T!2), FALSE
+
+AND GEN(T, R) BE
+$( LET V, W = VEC 2, VEC 2
+   LET OP, A, B = !T, T!1, 0
+   IF LEAF(T, V) DO
+   $( LOADREG(V, R)
+      RETURN
+   $)
+   IF ISBOOL(T) DO
+   $( LET L, M = NEWLAB(), NEWLAB()
+      JUMPIF(T, FALSE, L, R)
+      OPNUM(MOV, TRUE, R)
+      BRANCH(BR, M)
+      LAB(L)
+      WORD(CLR | R)
+      LAB(M)
+      RETURN
+   $)
+   SWITCHON OP INTO
+   $( CASE S.RV:     ADDRESS(T, R, V)
+                     LOADREG(V, R)
+                     RETURN
+      CASE S.BYTE:   ADDRESS(T, R, V)
+                     OPREG(MOV|BYTEOP, V, R)
+                     OPNUM(BIC, #177400, R)
+                     RETURN
+      CASE S.LV:     WORD(MOV | #500 | R)               // of a local one
+                     OPNUM(ADD, A!1, R)
+                     WORD(#241)                         // CLC
+                     WORD(ROR | R)
+                     RETURN
+      CASE S.NEG:    GEN(A, R)
+                     WORD(NEG | R)
+                     RETURN
+      CASE S.NOT:    GEN(A, R)
+                     WORD(COM | R)
+                     RETURN
+      CASE S.ABS:    $( LET L = NEWLAB()
+                        GEN(A, R)
+                        WORD(TST | R)
+                        BRANCH(BPL, L)
+                        WORD(NEG | R)
+                        LAB(L)
+                        RETURN
+                     $)
+      CASE S.COND:   $( LET L, M = NEWLAB(), NEWLAB()
+                        JUMPIF(A, FALSE, L, R)
+                        GEN(T!2, R)
+                        BRANCH(BR, M)
+                        LAB(L)
+                        GEN(T!3, R)
+                        LAB(M)
+                        RETURN
+                     $)
+      CASE S.VALOF:  $( LET L = RESLAB
+                        RESLAB := NEWLAB()
+                        GENBODY(A)
+                        LAB(RESLAB)
+                        RESLAB := L
+                        RETURN
+                     $)
+      CASE S.FNAP:   GENCALL(T)
+                     RETURN
+      CASE S.LSHIFT:
+      CASE S.RSHIFT: B := T!2
+                     IF !B=S.NUMBER DO
+                     $( GEN(A, R)
+                        GENSHIFT(OP, B!1, R)
+                        RETURN
+                     $)
+      CASE S.MULT: CASE S.DIV: CASE S.REM: CASE S.EQV: CASE S.NEQV:
+                     GENHELP(OP, A, T!2)
+                     RETURN
+      CASE S.PLUS: CASE S.MINUS: CASE S.LOGAND: CASE S.LOGOR:
+                     ENDCASE
+      DEFAULT:       ERR("error in expression", 0)
+                     RETURN
+   $)
+
+   B := T!2                             // the four with an instruction
+   UNLESS OP=S.MINUS IF CALLS(B) & NOT CALLS(A) | ISLEAF(A) & NOT ISLEAF(B) DO
+   $( A := B
+      B := T!1
+   $)
+   IF !B=S.NUMBER DO
+   $( GEN(A, R)
+      B := B!1
+      TEST OP=S.PLUS & ABS B=1
+      THEN WORD((B=1 -> INC, DEC) | R)
+      OR   TEST OP=S.LOGAND
+      THEN OPNUM(BIC, ~B, R)
+      OR   OPNUM(OP=S.PLUS -> ADD, BIS, B, R)
+      RETURN
+   $)
+   W!0 := OP=S.PLUS -> ADD, OP=S.MINUS -> SUB, OP=S.LOGAND -> BIC, BIS
+   IF CALLS(B) | R=4 & NOT (ISLEAF(B) & OP ~= S.LOGAND) DO
+   $( GEN(A, R)
+      PUSHREG(R)
+      GEN(B, R)
+      IF OP=S.LOGAND DO WORD(COM | R)
+      WORD(!W | R<<6 | STACKP | #10)
+      POPREG(R)
+      RETURN
+   $)
+   GEN(A, R)
+   TEST OP=S.LOGAND
+   THEN $( GEN(B, R+1)
+           WORD(COM | R+1)
+           SETV(V, R+1, 0, 0)
+        $)
+   OR   OPERAND(B, R+1, V)
+   OPREG(!W, V, R)
+$)
+
+AND GENSHIFT(OP, N, R) BE
+$( LET LEFT = OP=S.LSHIFT
+   IF N>15 | N<0 DO
+   $( WORD(CLR | R)
+      RETURN
+   $)
+   IF N>=8 DO
+   $( TEST LEFT
+      THEN $( WORD(SWAB | R)
+              WORD(CLR | BYTEOP | R)
+           $)
+      OR   $( WORD(CLR | BYTEOP | R)
+              WORD(SWAB | R)
+           $)
+      N := N-8
+      UNLESS LEFT DO
+      $( FOR I = 1 TO N DO WORD(ASR | R)
+         RETURN
+      $)
+   $)
+   UNLESS LEFT IF N>0 DO
+   $( WORD(#241)                        // the first shift brings in a zero
+      WORD(ROR | R)
+      N := N-1
+   $)
+   FOR I = 1 TO N DO WORD((LEFT -> ASL, ASR) | R)
+$)
+
+// An operation that the run time system does, with A in R0 and B in R1
+
+AND GENHELP(OP, A, B) BE
+$( LET V = VEC 2
+   TEST CALLS(B)
+   THEN $( GEN(B, 0)
+           TEST LEAF(A, V)
+           THEN $( WORD(MOV | 1)
+                   LOADREG(V, 0)
+                $)
+           OR   $( PUSHREG(0)
+                   GEN(A, 0)
+                   POPREG(1)
+                $)
+        $)
+   OR   $( GEN(A, 0)
+           GEN(B, 1)
+        $)
+   CALLHELP(OP=S.MULT -> H.MULT, OP=S.DIV -> H.DIV, OP=S.REM -> H.REM,
+            OP=S.LSHIFT -> H.SHL, OP=S.RSHIFT -> H.SHR,
+            OP=S.EQV -> H.EQV, H.XOR)
+$)
+
+// Push the arguments, the last one first.
+
+AND GENARGS(L) BE UNLESS L=0 DO
+$( LET V = VEC 2
+   GENARGS(L!1)
+   OPERAND(!L, 0, V)
+   MOVE(V, PUSHOP, 0)
+   PUSHD := PUSHD+1
+$)
+
+AND GENCALL(T) BE
+$( LET V, F = VEC 2, T!1
+   LET N = LENGTH(T!2)
+   IF !F=K.FN | !F=K.LF WHILE N < F!2 DO        // arguments left out
+   $( WORD(CLR | PUSH)
+      PUSHD := PUSHD+1
+      N := N+1
+   $)
+   GENARGS(T!2)
+   OPERAND(F, 0, V)
+   INDIRECT(V)
+   OP1(JSR, V)
+   PUSHD := PUSHD-N
+   SWITCHON N INTO
+   $( CASE 0:  ENDCASE
+      CASE 1:  WORD(TST | POP); ENDCASE
+      CASE 2:  WORD(CMP | POP<<6 | POP); ENDCASE
+      DEFAULT: OPNUM(ADD, N<<1, STACKP)
+   $)
+$)
+
+// ---------------------------------------------------------- conditions
+
+// Go to L if the truth of T is SENSE.
+
+AND JUMPIF(T, SENSE, L, R) BE
+$( LET V, W = VEC 2, VEC 2
+   LET OP, A, B, P = !T, T!1, 0, PUSHD
+   SWITCHON OP INTO
+   $( CASE S.NUMBER:
+         IF (A ~= 0) = SENSE DO BRANCH(BR, L)
+         RETURN
+      CASE S.NOT:
+         JUMPIF(A, NOT SENSE, L, R)
+         RETURN
+      CASE S.LOGAND:
+      CASE S.LOGOR:
+         B := T!2
+         TEST (OP=S.LOGOR) = SENSE
+         THEN $( JUMPIF(A, SENSE, L, R)
+                 JUMPIF(B, SENSE, L, R)
+              $)
+         OR   $( LET M = NEWLAB()
+                 JUMPIF(A, NOT SENSE, M, R)
+                 JUMPIF(B, SENSE, L, R)
+                 LAB(M)
+              $)
+         RETURN
+      CASE S.EQ: CASE S.NE: CASE S.LS: CASE S.GE: CASE S.GR: CASE S.LE:
+         B := T!2
+         COMPARE(OP, A, B, R, V, W)
+         ENDCASE
+      DEFAULT:
+         COMPARE(S.NE, T, ZERO, R, V, W)
+         OP := S.NE
+   $)
+   PUSHD := P
+   UNLESS SENSE DO OP := OP NEQV 1
+   BRANCH((TABLE BEQ, BNE, BLT, BGE, BGT, BLE)!(OP-S.EQ), L)
+$)
+
+AND COMPARE(OP, A, B, R, V, W) BE       // set the condition codes for A-B
+$( LET EQUALITY = OP=S.EQ | OP=S.NE
+   IF !B=S.NUMBER DO
+   $( LET N = B!1
+      IF !A=S.BYTE & EQUALITY & 0<=N<=255 DO
+      $( ADDRESS(A, R, V)
+         TEST N=0
+         THEN OP1(TST|BYTEOP, V)
+         OR   $( SETV(W, IMM, N, 0)
+                 OP2(CMP|BYTEOP, V, W)
+              $)
+         RETURN
+      $)
+      IF N=0 DO
+      $( TEST !A=S.LOGAND & EQUALITY & NOT ISBOOL(A)
+         THEN $( OPERANDS(A!1, A!2, R, V, W)
+                 OP2(BIT, V, W)
+              $)
+         OR   $( OPERAND(A, R, V)
+                 OP1(TST, V)
+              $)
+         RETURN
+      $)
+   $)
+   OPERANDS(A, B, R, V, W)
+   OP2(CMP, V, W)
+$)
+
+// ------------------------------------------------------------ commands
+
+AND ISVAR(T) = !T=K.LOC | !T=K.GLO | !T=K.STL | !T=S.RV | !T=S.BYTE
+
+AND ASSIGN(L, E) BE
+$( LET V, W = VEC 2, VEC 2
+   LET OP, B, P = !E, 0, PUSHD
+   UNLESS ISVAR(L) DO
+   $( ERR("the left side of := is not a variable", 0)
+      RETURN
+   $)
+   IF !L=S.BYTE DO B := BYTEOP
+   IF (OP=S.PLUS | OP=S.MINUS | OP=S.LOGAND | OP=S.LOGOR) & NOT CALLS(L) DO
+   $( LET X = E!2                       // is it L := L op X?
+      UNLESS SAME(L, E!1) DO
+      $( X := SAME(L, X) & OP ~= S.MINUS -> E!1, 0
+         IF X=0 BREAK
+      $)
+      IF CALLS(X) & NOT ISLEAF(L) BREAK
+      IF OP=S.PLUS & !X=S.NUMBER IF ABS(X!1)=1 DO
+      $( ADDRESS(L, 0, W)
+         OP1(X!1=1 -> INC, DEC, W)
+         RETURN
+      $)
+      TEST OP=S.LOGAND
+      THEN TEST !X=S.NUMBER
+           THEN SETV(V, IMM, ~X!1, 0)
+           OR   $( GEN(X, 0)
+                   WORD(COM)
+                   SETV(V, 0, 0, 0)
+                $)
+      OR   OPERAND(X, 0, V)
+      ADDRESS(L, FREE(V, 0), W)
+      OP2(OP=S.PLUS -> ADD, OP=S.MINUS -> SUB, OP=S.LOGAND -> BIC, BIS, V, W)
+      RETURN
+   $) REPEATWHILE FALSE
+   TEST CALLS(L)
+   THEN TEST CALLS(E)
+        THEN $( GEN(E, 0)
+                PUSHREG(0)
+                ADDRESS(L, 0, W)
+                SETV(V, POP, 0, 0)
+             $)
+        OR   $( ADDRESS(L, 0, W)
+                VALUE(E, 1, V, B)
+             $)
+   OR   $( VALUE(E, 0, V, B)
+           ADDRESS(L, FREE(V, 0), W)
+        $)
+   MOVE(V, W, B)
+   PUSHD := P
+$)
+
+AND VALUE(E, R, V, B) BE        // a byte moved to a byte needs no register
+TEST B ~= 0 & !E=S.BYTE THEN ADDRESS(E, R, V) OR OPERAND(E, R, V)
+
+AND NEWLOCAL(N) = VALOF         // N words in the frame; the lowest offset
+$( LOCTOP := LOCTOP + 2*N
+   IF LOCTOP>MAXLOC DO MAXLOC := LOCTOP
+   RESULTIS -LOCTOP
+$)
+
+AND GENVALDEF(D) BE             // LET A, B = X, Y or LET V = VEC N
+$( LET N, E, K = D!1, D!2, LENGTH(D!1)
+   LET A = NEWLOCAL(K)
+   IF K ~= LENGTH(E) DO
+   $( ERR("the two sides of = do not match", 0)
+      RETURN
+   $)
+   D := A
+   UNTIL E=0 DO
+   $( LET X, L = !E, LIST2(K.LOC, D)
+      TEST !X=S.VEC
+      THEN $( LET S = NEWLOCAL(CONSTANT(X!1)+1)
+              ASSIGN(L, LIST2(S.LV, LIST2(K.LOC, S)))
+           $)
+      OR   ASSIGN(L, FOLD(X))
+      D := D+2
+      E := E!1
+   $)
+   UNTIL N=0 DO
+   $( DECLARE(!N, K.LOC, A)
+      A := A+2
+      N := N!1
+   $)
+$)
+
+// Declare the labels among the commands of a block.
+
+AND SCANLABS(T) BE UNTIL T=0 SWITCHON !T INTO
+$( DEFAULT:      RETURN
+   CASE S.SEQ:   SCANLABS(T!1)
+                 T := T!2
+                 LOOP
+   CASE S.COLON: T!2 := DECLARE(T!1, K.LAB, NEWLAB())
+                 RETURN
+   CASE S.TEST:  SCANLABS(T!3)
+   CASE S.IF: CASE S.UNLESS: CASE S.WHILE: CASE S.UNTIL: CASE S.SWITCHON:
+                 T := T!2
+                 LOOP
+   CASE S.REPEAT: CASE S.REPEATWHILE: CASE S.REPEATUNTIL:
+                 T := T!1
+                 LOOP
+   CASE S.FOR:   T := T!3!1
+                 LOOP
+$)
+
+// A block, or the body of a procedure or VALOF, with its own names
+
+AND GENBODY(T) BE
+$( LET E, L = ENV, LOCTOP
+   SCANLABS(T)
+   GENBLOCK(T)
+   UNDECLARE(E)
+   LOCTOP := L
+$)
+
+AND GENBLOCK(T) BE UNTIL T=0 DO
+$( LET D, OP = T!1, !T
+   SWITCHON OP INTO
+   $( DEFAULT:    GENCOM(T)
+                  RETURN
+      CASE S.SEQ: CURLINE := T!3
+                  UNLESS D=0 DO GENCOM(D)
+                  ENDCASE
+      CASE S.LET: CURLINE := T!3
+                  $( LET P = D                  // first all procedure names
+                     UNTIL P=0 DO
+                     $( LET F = !P
+                        UNLESS !F=S.VALDEF DO
+                           DECLARE(F!1, K.LF, NEWLAB())!2 := LENGTH(F!2)
+                        P := P!1
+                     $)
+                     UNTIL D=0 DO
+                     $( TEST !(!D)=S.VALDEF
+                        THEN GENVALDEF(!D)
+                        OR   $( LET F = !D
+                                GENPROC(F, F!1!2!1)
+                             $)
+                        D := D!1
+                     $)
+                     SCANLABS(T!2)
+                     ENDCASE
+                  $)
+      CASE S.MANIFEST: CASE S.STATIC: CASE S.GLOBAL:
+                  CURLINE := T!3
+                  UNTIL D=0 DO
+                  $( TEST OP=S.STATIC
+                     THEN $( LET S = LIST4(S.TABLE, 0, 0, LIST2(D!1, 0))
+                             DECLARE(!D, K.STL, DATALAB(S))
+                          $)
+                     OR   $( LET N = CONSTANT(D!1)
+                             TEST OP=S.MANIFEST
+                             THEN DECLARE(!D, S.NUMBER, N)
+                             OR   DECLARE(!D, K.GLO, GLOBADDR(N))
+                          $)
+                     D := D!2
+                  $)
+                  SCANLABS(T!2)
+   $)
+   T := T!2
+$)
+
+AND GLOBADDR(N) = VALOF
+$( UNLESS 0<=N<=MAXGLOB DO ERR("global number too large", 0)
+   RESULTIS GLOBALS + 2*N
+$)
+
+AND LEAVE(L) BE                 // BREAK, LOOP, ENDCASE, RESULTIS
+TEST L=0 THEN ERR("this jump leads nowhere", 0) OR BRANCH(BR, L)
+
+AND GENCOM(T) BE UNLESS T=0 DO
+$( LET OP, A, B = !T, T!1, T!2
+   LET L, M = 0, 0
+   SWITCHON OP INTO
+   $( DEFAULT:         ERR("error in command", 0); ENDCASE
+
+      CASE S.SEQ: CASE S.LET: CASE S.MANIFEST: CASE S.STATIC:
+      CASE S.GLOBAL:   $( LET E, L = ENV, LOCTOP
+                          GENBLOCK(T)
+                          UNDECLARE(E)
+                          LOCTOP := L
+                          ENDCASE
+                       $)
+      CASE S.ASS:      A := FOLD(A)
+                       ASSIGN(A, FOLD(B))
+                       ENDCASE
+      CASE S.FNAP:     GENCALL(FOLD(T))
+                       ENDCASE
+      CASE S.IF:
+      CASE S.UNLESS:   L := NEWLAB()
+                       JUMPIF(FOLD(A), OP=S.UNLESS, L, 0)
+                       GENCOM(B)
+                       LAB(L)
+                       ENDCASE
+      CASE S.TEST:     L, M := NEWLAB(), NEWLAB()
+                       JUMPIF(FOLD(A), FALSE, L, 0)
+                       GENCOM(B)
+                       BRANCH(BR, M)
+                       LAB(L)
+                       GENCOM(T!3)
+                       LAB(M)
+                       ENDCASE
+
+      CASE S.WHILE: CASE S.UNTIL:
+      CASE S.REPEAT: CASE S.REPEATWHILE: CASE S.REPEATUNTIL:
+         $( LET BR0, LO0 = BREAKLAB, LOOPLAB
+            LET TOP = NEWLAB()
+            BREAKLAB, LOOPLAB := NEWLAB(), NEWLAB()
+            IF OP=S.WHILE | OP=S.UNTIL DO
+            $( BRANCH(BR, LOOPLAB)
+               M := A
+               A := B
+               B := M
+            $)
+            LAB(TOP)
+            GENCOM(A)
+            LAB(LOOPLAB)
+            TEST OP=S.REPEAT
+            THEN BRANCH(BR, TOP)
+            OR   JUMPIF(FOLD(B), OP=S.WHILE | OP=S.REPEATWHILE, TOP, 0)
+            LAB(BREAKLAB)
+            BREAKLAB, LOOPLAB := BR0, LO0
+            ENDCASE
+         $)
+
+      CASE S.FOR:      GENFOR(A!0, B!0, B!1, T!3!0, T!3!1); ENDCASE
+      CASE S.SWITCHON: GENSWITCH(FOLD(A), B); ENDCASE
+
+      CASE S.CASE:
+      CASE S.DEFAULT:  IF ENDLAB=0 DO
+                       $( ERR("CASE or DEFAULT outside SWITCHON", 0)
+                          ENDCASE
+                       $)
+                       L := NEWLAB()
+                       LAB(L)
+                       TEST OP=S.CASE
+                       THEN $( A := CONSTANT(A)
+                               B := CASEL
+                               UNTIL B=0 DO
+                               $( IF !B=A DO ERR("two equal CASEs", 0)
+                                  B := B!2
+                               $)
+                               CASEL := LIST3(A, L, CASEL)
+                            $)
+                       OR   DEFLAB := L
+                       ENDCASE
+
+      CASE S.BREAK:    LEAVE(BREAKLAB); ENDCASE
+      CASE S.LOOP:     LEAVE(LOOPLAB); ENDCASE
+      CASE S.ENDCASE:  LEAVE(ENDLAB); ENDCASE
+      CASE S.RETURN:   BRANCH(BR, RETLAB); ENDCASE
+      CASE S.RESULTIS: GEN(FOLD(A), 0)
+                       LEAVE(RESLAB)
+                       ENDCASE
+      CASE S.FINISH:   WORD(CLR | PUSH)
+                       WORD(JSR | #77)
+                       FIX(F.REL, G.STOP)
+                       WORD(0)
+                       DEAD := TRUE
+                       ENDCASE
+      CASE S.GOTO:     A := FOLD(A)
+                       TEST !A=K.LAB
+                       THEN BRANCH(BR, A!1)
+                       OR   $( LET V = VEC 2
+                               OPERAND(A, 0, V)
+                               INDIRECT(V)
+                               OP1(JMP, V)
+                               DEAD := TRUE
+                            $)
+                       ENDCASE
+      CASE S.COLON:    LAB(B!1)                 // SP may be anything here
+                       WORD(MOV | #506)
+                       SPLIST := LIST3(CP+1, PUSHD<<1, SPLIST)
+                       OPNUM(SUB, 0, STACKP)
+   $)
+$)
+
+AND GENFOR(N, A, B, C, BODY) BE
+$( LET E, L, BR0, LO0 = ENV, LOCTOP, BREAKLAB, LOOPLAB
+   LET TOP, TST0, V, W = NEWLAB(), NEWLAB(), VEC 2, VEC 2
+   LET I = LIST2(K.LOC, NEWLOCAL(1))
+   C := C=0 -> 1, CONSTANT(C)
+   A, B := FOLD(A), FOLD(B)
+   ASSIGN(I, A)
+   UNLESS !B=S.NUMBER DO
+   $( LET X = LIST2(K.LOC, NEWLOCAL(1))
+      ASSIGN(X, B)
+      B := X
+   $)
+   UNLESS !A=S.NUMBER & !B=S.NUMBER & (C<0 -> A!1>=B!1, A!1<=B!1) DO
+      BRANCH(BR, TST0)
+   DECLARE(N, K.LOC, I!1)
+   BREAKLAB, LOOPLAB := NEWLAB(), NEWLAB()
+   LAB(TOP)
+   GENBODY(BODY)
+   LAB(LOOPLAB)
+   ASSIGN(I, LIST3(S.PLUS, I, LIST2(S.NUMBER, C)))
+   LAB(TST0)
+   JUMPIF(LIST3(C<0 -> S.GE, S.LE, I, B), TRUE, TOP, 0)
+   LAB(BREAKLAB)
+   BREAKLAB, LOOPLAB := BR0, LO0
+   UNDECLARE(E)
+   LOCTOP := L
+$)
+
+// The code that selects comes after the commands, when the cases are known.
+
+AND GENSWITCH(E, BODY) BE
+$( LET CA0, DE0, EN0, SEL = CASEL, DEFLAB, ENDLAB, NEWLAB()
+   LET N, MIN, MAX, P = 0, 32767, -32768, 0
+   LET V = VEC 2
+   CASEL, DEFLAB, ENDLAB := 0, 0, NEWLAB()
+   GEN(E, 0)
+   BRANCH(BR, SEL)
+   GENCOM(BODY)
+   BRANCH(BR, ENDLAB)
+   LAB(SEL)
+   IF DEFLAB=0 DO DEFLAB := ENDLAB
+   P := CASEL
+   UNTIL P=0 DO
+   $( N := N+1
+      IF !P<MIN DO MIN := !P
+      IF !P>MAX DO MAX := !P
+      P := P!2
+   $)
+   MAX := MAX-MIN+1                     // size of a table of addresses
+   P := CASEL
+   TEST N>3 & 0<MAX<=2*N
+   THEN $( LET T = NEWLAB()
+           UNLESS MIN=0 DO OPNUM(SUB, MIN, 0)
+           WORD(CMP | IMM)
+           WORD(MAX)
+           BRANCH(BHIS, DEFLAB)
+           WORD(ASL)
+           SETV(V, #70, T, F.ABS)
+           OP1(JMP, V)
+           LAB(T)
+           FOR I = MIN TO MIN+MAX-1 DO
+           $( LET L, Q = DEFLAB, P
+              UNTIL Q=0 DO
+              $( IF !Q=I DO L := Q!1
+                 Q := Q!2
+              $)
+              FIX(F.ABS, L)
+              WORD(0)
+           $)
+        $)
+   OR TEST N>5
+   THEN $( WORD(#004137)                // JSR R1,@#SWITCH
+           WORD(HELPER!H.SWITCH)
+           WORD(N)
+           FIX(F.ABS, DEFLAB)
+           WORD(0)
+           UNTIL P=0 DO
+           $( WORD(!P)
+              FIX(F.ABS, P!1)
+              WORD(0)
+              P := P!2
+           $)
+        $)
+   OR   $( UNTIL P=0 DO
+           $( TEST !P=0
+              THEN WORD(TST)
+              OR   OPNUM(CMP, !P, 0)            // CMP #n,R0
+              BRANCH(BEQ, P!1)
+              P := P!2
+           $)
+           BRANCH(BR, DEFLAB)
+        $)
+   LAB(ENDLAB)
+   CASEL, DEFLAB, ENDLAB := CA0, DE0, EN0
+$)
+
+// D is S.FNDEF or S.RTDEF, name, parameters, body; L is the label for the
+// entry, or 0 for a procedure at the outer level.
+
+AND GENPROC(D, L) BE
+$( LET SV, E, PLACE, OFFSET, P = VEC 11, ENV, 0, 4, D!2
+   LET OVER, BODY = NEWLAB(), D!3
+   FOR I = 0 TO 11 DO SV!I := (@PROC)!I         // PROC to DEFLAB
+   UNLESS L=0 DO
+   $( BRANCH(BR, OVER)
+      LAB(L)
+   $)
+   PROCS := PROCS+1
+   PROC := PROCS
+   LOCTOP, MAXLOC, PUSHD, SPLIST := 0, 0, 0, 0
+   RESLAB, BREAKLAB, LOOPLAB, ENDLAB := 0, 0, 0, 0
+   RETLAB := NEWLAB()
+   WORD(#004537)                        // JSR R5,@#ENTER
+   WORD(HELPER!H.ENTER)
+   PLACE := CP
+   WORD(0)
+   UNTIL P=0 DO
+   $( DECLARE(!P, K.LOC, OFFSET)
+      OFFSET := OFFSET+2
+      P := P!1
+   $)
+   TEST !D=S.RTDEF
+   THEN GENBODY(BODY)
+   OR   TEST !BODY=S.VALOF
+   THEN $( RESLAB := RETLAB
+           GENBODY(BODY!1)
+        $)
+   OR   GEN(FOLD(BODY), 0)
+   LAB(RETLAB)
+   WORD(MOV | #506)                     // MOV R5,SP
+   WORD(MOV | #2605)                    // MOV (SP)+,R5
+   WORD(#207)                           // RTS PC
+   DEAD := TRUE
+   CODE!PLACE := MAXLOC
+   UNTIL SPLIST=0 DO
+   $( CODE!(!SPLIST) := MAXLOC + SPLIST!1
+      SPLIST := SPLIST!2
+   $)
+   UNDECLARE(E)
+   FOR I = 0 TO 11 DO (@PROC)!I := SV!I
+   UNLESS L=0 DO LAB(OVER)
+$)
+
+// ------------------------------------------------- finish a procedure
+
+// Put strings, tables and static variables after the code.
+
+AND GENDATA() BE UNTIL DATAL=0 DO
+$( LET T = DATAL
+   LET P = T!3
+   DATAL := T!2
+   LAB(T!1)
+   TEST !T=S.STRING
+   THEN FOR I = 0 TO P%0/2 DO WORD(P!I)
+   OR   UNTIL P=0 DO
+        $( LET V = VEC 2
+           TEST LEAF(FOLD(!P), V) & !V=IMM
+           THEN $( UNLESS V!2=0 DO FIX(V!2, V!1)
+                   WORD(V!2=0 -> V!1, 0)
+                $)
+           OR   ERR("a constant is needed", 0)
+           P := P!1
+        $)
+$)
+
+// Decide which branches must be long, and set each label to its position
+// in words. FIXES is the end of the list, FIXP the last entry made.
+
+AND RELAX() BE
+$( LET CHANGED, FIRST = TRUE, TRUE
+   WHILE CHANGED DO
+   $( LET I, MORE = CODESIZE-3, 0               // MORE: words put in so far
+      CHANGED := FIRST
+      UNTIL I<FIXP DO
+      $( LET P = CODE+I
+         LET AT, L = P!0+MORE, P!2
+         SWITCHON P!1 INTO
+         $( CASE F.LAB:  !L := AT; ENDCASE
+            CASE F.JUMP: TEST FIRST
+                         THEN $( LET Q = P-3    // to the next instruction?
+                                 WHILE Q>=CODE+FIXP & Q!1=F.LAB &
+                                       !Q=!P+1 DO
+                                 $( IF Q!2=L DO P!1 := F.NULL
+                                    Q := Q-3
+                                 $)
+                                 IF P!1=F.NULL DO MORE := MORE-1
+                                 ENDCASE
+                              $)
+                         OR   IF -128 <= !L-AT-1 <= 127 ENDCASE
+                         P!1 := F.LONG
+                         CHANGED := TRUE
+            CASE F.LONG: MORE := MORE + (CODE!(P!0)=BR -> 1, 2)
+                         ENDCASE
+            CASE F.NULL: MORE := MORE-1
+         $)
+         I := I-3
+      $)
+      FIRST := FALSE
+   $)
+$)
+
+AND FLUSH() BE                  // write the code and forget the tree
+$( LET BASE, Q = CURADDR, CODE+CODESIZE-3
+   DEAD := FALSE
+   RELAX()
+   FOR P = 0 TO CP-1 DO
+   $( LET W, L, KIND = CODE!P, 0, 0
+      WHILE !Q=P & Q>=CODE+FIXP DO
+      $( KIND, L := Q!1, Q!2
+         Q := Q-3
+         UNLESS KIND=F.LAB BREAK
+         KIND := 0
+      $)
+      SWITCHON KIND INTO
+      $( CASE F.JUMP: W := W | ((!L*2 + BASE - CURADDR - 2) >> 1 & #377)
+                      ENDCASE
+         CASE F.LONG: UNLESS W=BR DO OUTWORD(W NEQV #402)
+                      OUTWORD(JMP | ABSOL)
+                      W := !L*2 + BASE
+                      ENDCASE
+         CASE F.NULL: LOOP
+         CASE F.ABS:  W := !L*2 + BASE; ENDCASE
+         CASE F.WORD: W := (!L*2 + BASE) >> 1; ENDCASE
+         CASE F.RELL: W := !L*2 + BASE - CURADDR - 2; ENDCASE
+         CASE F.REL:  W := L - CURADDR - 2; ENDCASE
+         CASE F.FWD:  W := !(L+1)
+                      IF W=0 DO
+                      $( PATCHV!PATCHN := CURADDR
+                         PATCHV!(PATCHN+1) := L
+                         PATCHN := PATCHN+2
+                         IF PATCHN=PATCHES*2 DO FULL()
+                      $)
+      $)
+      OUTWORD(W)
+   $)
+   IF TEMPP-PERMP<LEASTFREE DO LEASTFREE := TEMPP-PERMP
+   TEMPP := TEMPTOP
+   CP, FIXP, DATAL := 0, CODESIZE, 0
+   IF PATCHN > PATCHES DO FILLIN()
+$)
+
+// -------------------------------------------------------- program file
+
+AND OUTWORD(W) BE
+$( LET I = (CURADDR>>1) & 255
+   OBUF!I := W
+   CURADDR := CURADDR+2
+   IF I=255 DO
+   $( WRBLOCK(OBUF, OBLK)
+      OBLK := OBLK+1
+   $)
+$)
+
+AND WRBLOCK(B, N) BE UNLESS WRITEBLOCK(CH.OUT, B, N, 256) DO
+$( WRITES("The program file can not be written*N")
+   STOP(1)
+$)
+
+// Change the word at address A of the program, using B as buffer for block
+// N. The result is the block that is in B afterwards.
+
+AND PATCH(A, W, B, N) = VALOF
+$( LET K = A>>9
+   TEST K=OBLK
+   THEN OBUF!(A>>1 & 255) := W
+   OR   $( UNLESS K=N DO
+           $( IF N>=0 DO WRBLOCK(B, N)
+              READBLOCK(CH.OUT, B, K, 256)
+           $)
+           B!(A>>1 & 255) := W
+           N := K
+        $)
+   RESULTIS N
+$)
+
+// Fill in the addresses that have become known.
+
+AND FILLIN() BE
+$( LET J, N = 0, -1
+   LET B = 0
+   IF PATCHN=0 RETURN
+   TEMPP := TEMPP-256
+   IF PERMP>=TEMPP DO FULL()
+   B := TEMPP
+   FOR I = 0 TO PATCHN-2 BY 2 DO
+   $( LET A, D = PATCHV!I, PATCHV!(I+1)
+      TEST D!1=0
+      THEN $( PATCHV!J, PATCHV!(J+1) := A, D
+              J := J+2
+           $)
+      OR   N := PATCH(A, D!1, B, N)
+   $)
+   IF N>=0 DO WRBLOCK(B, N)
+   PATCHN := J
+   IF J > PATCHES DO FULL()
+   TEMPP := TEMPTOP
+$)
+
+// Begin the program with a copy of the run time system.
+
+AND COPYBASE(SPEC, GIVEN) BE
+$( LET S, HIGH, N = 0, 0, 0
+   UNLESS GIVEN DO SPEC!0 := SRCDEV
+   S := OPENIN(CH.BASE, SPEC)
+   IF S<0 & NOT GIVEN DO
+   $( SPEC!0 := R.SY
+      S := OPENIN(CH.BASE, SPEC)
+   $)
+   IF S<0 | READBLOCK(CH.BASE, OBUF, 0, 256)<0 DO
+   $( WRITES("BCPLRT.SAV is not with the source or on SY:*N")
+      STOP(1)
+   $)
+   HIGH := OBUF!(#50/2)
+   CURADDR := (HIGH+2) & ~1
+   UNTIL N = (CURADDR>>9) DO
+   $( IF N=1 FOR I = 0 TO 8 DO HELPER!I := OBUF!(HELPERS+I)
+      WRBLOCK(OBUF, N)
+      N := N+1
+      READBLOCK(CH.BASE, OBUF, N, 256)
+   $)
+   OBLK := N
+   CLOSECH(CH.BASE)
+$)
+
+// Fill in the globals, the size, and the bits that tell RT-11 which
+// blocks to load.
+
+AND ENDPROGRAM() = VALOF        // the result is the size in bytes
+$( LET B, N, LAST = 0, -1, CURADDR-2
+   WHILE (CURADDR & #777) ~= 0 DO OUTWORD(0)
+   OBLK := -2
+   FILLIN()
+   TEMPP := TEMPP-256
+   B := TEMPP
+   UNTIL GLIST=0 DO
+   $( N := PATCH(GLIST!1, GLIST!2, B, N)
+      GLIST := !GLIST
+   $)
+   N := PATCH(#50, LAST, B, N)
+   FOR I = 0 TO LAST>>9 DO
+      B%(#360 + (I>>3)) := B%(#360 + (I>>3)) | #200 >> (I&7)
+   WRBLOCK(B, 0)
+   CLOSECH(CH.OUT)
+   RESULTIS LAST+2
+$)
+
+// ------------------------------------------------------- outer level
+
+AND DEFPROC(D) BE
+$( LET N = D!1
+   LET B, ARGS = N!2, LENGTH(D!2)
+   TEST B ~= 0 & !B=K.GLO
+   THEN $( LET G = NEWPERM(3)
+           G!0, G!1, G!2 := GLIST, B!1, CURADDR
+           GLIST := G
+        $)
+   OR   $( TEST B ~= 0 & !B=K.FN & B!1=0
+           THEN B!2 := ARGS                     // it was used before
+           OR   B := DECLOUTER(N, K.FN, 0, ARGS)
+           B!1 := CURADDR
+        $)
+   GENPROC(D, 0)
+   GENDATA()
+   FLUSH()
+$)
+
+AND PROGRAM() BE
+$( SWITCHON SYMB INTO
+$( CASE S.EOF:       RETURN
+   CASE S.SEMICOLON: NEXTSYMB(); LOOP
+   CASE S.SECTION:   NEXTSYMB()
+                     CHECK(S.STRING, "string missing")
+                     LOOP
+   CASE S.MANIFEST: CASE S.GLOBAL:
+   CASE S.STATIC:    $( LET OP, D = SYMB, RCDEFS()
+                        CURLINE := SYMLINE
+                        UNTIL D=0 DO
+                        $( TEST OP=S.STATIC
+                           THEN $( DECLOUTER(!D, K.GLO, CURADDR + CP*2, 0)
+                                   DATALAB(LIST4(S.TABLE, 0, 0, LIST2(D!1, 0)))
+                                   GENDATA()
+                                $)
+                           OR   $( LET N = CONSTANT(D!1)
+                                   TEST OP=S.MANIFEST
+                                   THEN DECLOUTER(!D, S.NUMBER, N, 0)
+                                   OR   DECLOUTER(!D, K.GLO, GLOBADDR(N), 0)
+                                $)
+                           D := D!2
+                        $)
+                        FLUSH()
+                        LOOP
+                     $)
+   CASE S.LET:
+   CASE S.AND:       $( LET D, L = 0, SYMLINE
+                        NEXTSYMB()
+                        D := RDEF()
+                        CURLINE := L
+                        TEST !D=S.VALDEF
+                        THEN ERR("must be STATIC, not LET", !(D!1))
+                        OR   DEFPROC(D)
+                        LOOP
+                     $)
+   DEFAULT:          SYNERR("declaration expected")
+$)
+$) REPEAT
+
+// A procedure that was used but never defined is really an unknown name.
+
+AND FINDUNKNOWN() BE FOR I = 0 TO HASHSIZE-1 DO
+$( LET N = HASHV!I
+   UNTIL N=0 DO
+   $( LET D = N!2
+      IF !N=S.NAME & D ~= 0 IF !D=K.FN & D!1=0 DO
+      $( CURLINE := -D!2
+         ERR("is not declared", N)
+      $)
+      N := N!1
+   $)
+$)
+
+AND START() BE
+$( LET V, S, SOURCE = VEC 43, 0, 0
+   LET BASE = V+19
+   UNLESS CSI(0, V, R.BCP, R.SAV) & V!16 ~= 0 DO STOP(1)
+   S := FINDSPEC(V+15, FALSE)
+   IF S=0 DO
+   $( WRITES("No such file*N")
+      STOP(1)
+   $)
+   SOURCE, SRCDEV := S, V!15
+   IF V!1=0 DO
+   $( FOR I = 0 TO 2 DO V!I := V!(15+I)
+      V!3 := R.SAV
+   $)
+
+   S := MAXVEC() - STACKSIZE
+   PERMP := GETVEC(S)
+   TEMPTOP := PERMP+S
+   TEMPP := TEMPTOP
+   HASHV, WORDV := NEWPERM(HASHSIZE), NEWPERM(130)
+   FOR I = 0 TO HASHSIZE-1 DO HASHV!I := 0
+   CODE, OBUF := NEWPERM(CODESIZE), NEWPERM(256)
+   PATCHV, HELPER := NEWPERM(2*PATCHES), NEWPERM(9)
+   ZERO, PUSHOP := NEWPERM(2), NEWPERM(3)
+   ZERO!0, ZERO!1 := S.NUMBER, 0
+   SETV(PUSHOP, PUSH, 0, 0)
+   ERRORS, CP, FIXP, DATAL, ENV := 0, 0, CODESIZE, 0, 0
+   DEAD, PATCHN, GLIST, INGET, PROCS := FALSE, 0, 0, FALSE, 0
+   LEASTFREE := TEMPP-PERMP
+   DECLSYMS()
+
+   IF OPENOUT(CH.OUT, V, 0)<0 DO
+   $( WRITES("The program file can not be made*N")
+      STOP(1)
+   $)
+   TEST BASE!1=0
+   THEN $( BASE!1, BASE!2, BASE!3 := R.BCP, R.LRT, R.SAV
+           COPYBASE(BASE, FALSE)
+        $)
+   OR   $( IF BASE!3=R.BCP DO BASE!3 := R.SAV
+           COPYBASE(BASE, TRUE)
+        $)
+
+   SELECTINPUT(SOURCE)
+   LINE := 1
+   RCH()
+   NEXTSYMB()
+   PROGRAM()
+   FINDUNKNOWN()
+   IF ERRORS>0 DO
+   $( WRITEF("%N errors; there is no program*N", ERRORS)
+      STOP(1)
+   $)
+   S := ENDPROGRAM()
+   WRITEF("%U0 bytes; the compiler had %N words left*N", S, LEASTFREE)
+$)

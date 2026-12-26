@@ -1,0 +1,44 @@
+// A surface without its hidden lines, for a Tektronix 4010. The rows are
+// drawn from front to back. HIGH and LOW are the limits of what has been
+// drawn in each column; only what is outside them can be seen.
+
+GET "LIBHDR"
+GET "TEK"
+
+MANIFEST $( COLS = 160; ROWS = 26 $)
+
+LET ROOT(N) = VALOF
+$( LET R, NEW = 1, 0
+   IF N=0 RESULTIS 0
+   WHILE R<181 & R*R<N DO R := R*2
+   $( NEW := (R + N/R) / 2
+      IF NEW>=R RESULTIS R
+      R := NEW
+   $) REPEAT
+$)
+
+LET HEIGHT(X, Y) = VALOF                // a wave that dies away
+$( LET D = ROOT(2*(X*X + Y*Y))          // 1.4 times the distance
+   RESULTIS MULDIV(COSINE(D*4, 170), 60, 60+D)
+$)
+
+LET START() BE
+$( LET HIGH, LOW = VEC COLS, VEC COLS
+   ERASE()
+   FOR I = 0 TO COLS DO HIGH!I, LOW!I := -1, 9999
+   FOR ROW = -ROWS TO ROWS DO
+   $( LET SEEN = FALSE
+      FOR I = 0 TO COLS DO
+      $( LET X = 60 + 5*I + 2*ROW
+         LET Y = 330 + 6*ROW + HEIGHT(I-COLS/2, ROW*3)
+         TEST Y>HIGH!I | Y<LOW!I
+         THEN $( TEST SEEN THEN DRAWTO(X, Y) OR MOVETO(X, Y)
+                 SEEN := TRUE
+                 IF Y>HIGH!I DO HIGH!I := Y
+                 IF Y<LOW!I DO LOW!I := Y
+              $)
+         OR   SEEN := FALSE
+      $)
+   $)
+   PLOTTEXT(0, 740, "")
+$)

@@ -1,0 +1,14 @@
+// Each answer makes the run time system stop the program with a message.
+
+GET "LIBHDR"
+LET F(X) BE $( LET V = VEC 200; F(X+1) $)
+LET START() BE
+$( LET C = 0
+   WRITES("Which? "); C := RDCH()
+   SWITCHON C INTO
+   $( CASE '1': F(1)
+      CASE '2': WRITEN(1/(C-'2')); ENDCASE
+      CASE '3': ABORT("my own message")
+      CASE '4': $( GLOBAL $( QQ:234 $) QQ(1) $)
+   $)
+$)

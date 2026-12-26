@@ -1,0 +1,65 @@
+// What bootstrap.py can not run. A + is a check that passed.
+
+GET "LIBHDR"
+STATIC $( LEV = 0; LABL = 0; CNT = 0; VT = 0 $)
+LET CHECK(N, GOT, WANT) BE TEST GOT=WANT THEN WRITES("+") OR WRITEF("*NFAIL %N: got %N not %N*N", N, GOT, WANT)
+LET INNER(N) BE TEST N=0 THEN LONGJUMP(LEV, LABL) OR INNER(N-1)
+LET CATCH() = VALOF
+$( LET X = 17
+   LEV, LABL := LEVEL(), HERE
+   INNER(20)
+   RESULTIS 0
+HERE:
+   RESULTIS X+1
+$)
+LET SUMV(V, N) = VALOF $( LET S = 0; FOR I = 0 TO N DO V!I := I; FOR I = 0 TO N DO S := S+V!I; RESULTIS S $)
+LET LOOPS(N) = VALOF
+$( LET S = 0
+L: S := S+N
+   N := N-1
+   IF N>0 GOTO L
+   IF S>1000 GOTO OUT
+   $( LET T = VALOF $( LET Q = 3
+                       M: Q := Q-1
+                       UNLESS Q=0 GOTO M
+                       RESULTIS 5 $)
+      S := S + (T + VALOF $( K: S := S+1; IF S<100 GOTO K; RESULTIS 7 $))
+   $)
+OUT: RESULTIS S
+$)
+LET BIG(N) = VALOF    // long branches
+$( LET A = 0
+   FOR I = 1 TO N DO
+   $( A := A+1; IF A=2 LOOP; IF A>N+100 BREAK
+      A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3
+      A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3
+      A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3
+      IF A=5 & N=9 DO $( CNT := CNT+1; LOOP $)
+      A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3; A := A*3/3
+   $)
+   RESULTIS A
+$)
+LET OPT(A, B) = VALOF $( IF B=0 DO B := 9; RESULTIS A+B $)
+LET START() BE
+$(MAIN
+   LET F, V = CHECK, VEC 3
+   CHECK(1, CATCH(), 18)
+   CHECK(2, APTOVEC(SUMV, 10), 55)
+   CHECK(3, LOOPS(5), 112); CHECK(4, LOOPS(60), 1830)
+   CHECK(5, BIG(9), 9); CHECK(6, CNT, 1)
+   CHECK(7, OPT(1), 10); CHECK(8, OPT(1,2), 3)
+   F(9, #X7F + #B101 + #17, 147)
+   $( LET A, B, C = 1, 2, 3; LET P = @A; CHECK(10, P!0*100+P!1*10+P!2, 123) $)
+   CHECK(11, 5 - 3 - 1, 1); CHECK(12, 2+3*4, 14); CHECK(13, (7 REM 4)*(-7 REM 4), -9); CHECK(14, 1<<3+1, 16)
+   CHECK(15, ~5 & #XF, 10); CHECK(16, -7/2, -3); CHECK(17, 'A'\/#40, 'a')
+   CHECK(18, 3 EQ 3 LOGAND 4 NE 5, TRUE); CHECK(19, NOT TRUE, FALSE); CHECK(20, 6 EQV 3, ~5)
+   VT := TABLE 1, TRUE, 'x', -4, "ab"
+   CHECK(21, VT!1 + VT!2 + VT!3, 115); CHECK(22, VT!4%2, 'b')
+   IF TRUE DO $(A IF TRUE DO $(B CHECK(23, 1, 1) $)A
+   V!2 := START; CHECK(24, V!2 = START, TRUE)
+   LONGJUMP(LEVEL(), FINI)
+   WRITES("not here")
+FINI: WRITES("*NAll done*N")
+   /* a comment /* */ FINISH
+   WRITES("nor here")
+$)MAIN
