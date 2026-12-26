@@ -33,6 +33,8 @@ BREAK = b"\x05"                                 # Ctrl-E: see RAW_BREAK in termi
 PYTHON_ENGINE = [sys.executable, "-m", "pdp11.main"]
 PASCAL_ENGINE = Path(__file__).resolve().parent.parent / "pascal" / "build" / "eleven13"
 
+TerminalWindow = vt100_window.Window | tek4010_window.Window
+
 POLL_MS = 200
 GAP = 12                                        # between two windows
 
@@ -92,19 +94,20 @@ class Terminals:
         self.console.add_button("Power off", self.power_off)
         if session.help:
             self.console.add_button("Help", self._show_help)
+        self.second_terminal: TerminalWindow | None = None
         if self._second is not None:
-            self._open("4010", self._second, widest, root.winfo_screenwidth() // 2)
+            self.second_terminal = self._open("4010", self._second, widest, root.winfo_screenwidth() // 2)
             self.windows[0].lift()
             self.windows[0].focus_force()
         root.after(POLL_MS, self._poll)
 
     def _open(self, kind: str, line: SecondLine, widest: int | None,
-              left: int) -> vt100_window.Window | tek4010_window.Window:
+              left: int) -> TerminalWindow:
         import tkinter as tk
 
         top = tk.Toplevel(self._root)
         baud = self._session.baud
-        window: vt100_window.Window | tek4010_window.Window
+        window: TerminalWindow
         if kind == "4010":
             window = tek4010_window.Window(top, line, baud or tek4010_window.DEFAULT_BAUD,
                                            Path.cwd(), widest)
