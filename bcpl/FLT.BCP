@@ -1,0 +1,117 @@
+// FLT: real numbers. A real number is a vector of two words, and the
+// procedures take pointers to such vectors. It has about 7 decimal digits
+// and goes from 1E-38 to 1E38.
+//
+// Put GET "FLT" after GET "LIBHDR", and compile with the run time system
+// that has the arithmetic:        *PROG=PROG,SY:BCPLFP.SAV
+//
+//      FADD(X, Y, Z)           Z := X+Y; also FSUB, FMUL and FDIV
+//      FSQRT(X, Z)             Z := the square root of X; also FSIN, FCOS,
+//                              FATAN (in radians), FEXP and FLOG
+//      FATAN2(Y, X, Z)         Z := the angle of the point X, Y
+//      FCOMP(X, Y)             negative, 0 or positive, like X-Y
+//      FLOAT(N, Z)             Z := N
+//      FIX(X)                  X as a whole number, without its fraction
+//      FSET(Z, S)              Z := the number in the string S, such as
+//                              "-1.5E3"; FALSE if S is not a number
+//      FREAD(Z)                the same with the next number of the input
+//      WRITEFP(X, W, D)        write X in W places with D decimals
+//      WRITEFE(X, W, D)        write X in W places as 1.23E+04
+
+GLOBAL $(
+FADD:100;      FSUB:101;      FMUL:102;      FDIV:103;      FCOMP:104
+FSQRT:105;     FSIN:106;      FCOS:107;      FATAN:108;     FATAN2:109
+FEXP:110;      FLOG:111;      FLOAT:112;     FIX:113;       FSCALE:114
+FDIGITS:115;   FNUMBEG:116;   FNUMDIG:117;   FNUMEND:118
+$)
+
+LET FSET(Z, S) = VALOF
+$( LET P, DIGITS, AFTER, E = 1, 0, FALSE, 0
+   LET NEG, ENEG, N = FALSE, FALSE, 0
+   IF S%0>0 & (S%1='-' | S%1='+') DO $( NEG := S%1='-'; P := 2 $)
+   FNUMBEG()
+   WHILE P<=S%0 DO
+   $( LET C = S%P
+      TEST '0'<=C<='9'
+      THEN $( FNUMDIG(C-'0')
+              DIGITS := DIGITS+1
+              IF AFTER DO E := E-1
+           $)
+      OR   $( IF C~='.' | AFTER BREAK
+              AFTER := TRUE
+           $)
+      P := P+1
+   $)
+   IF DIGITS=0 RESULTIS FALSE
+   IF P<=S%0 DO
+   $( UNLESS CAPITALCH(S%P)='E' & P<S%0 RESULTIS FALSE
+      P := P+1
+      IF S%P='-' | S%P='+' DO $( ENEG := S%P='-'; P := P+1 $)
+      IF P>S%0 RESULTIS FALSE
+      FOR I = P TO S%0 DO
+      $( UNLESS '0'<=S%I<='9' RESULTIS FALSE
+         IF N<1000 DO N := N*10 + S%I - '0'
+      $)
+      E := ENEG -> E-N, E+N
+   $)
+   FNUMEND(E, Z)
+   IF NEG & !Z~=0 DO !Z := !Z NEQV #100000
+   RESULTIS TRUE
+$)
+
+AND FREAD(Z) = VALOF
+$( LET V, N, C = VEC 20, 0, 0
+   C := RDCH() REPEATWHILE C='*S' | C='*T' | C='*N'
+   UNTIL C='*S' | C='*T' | C='*N' | C=',' | C=ENDSTREAMCH | N=40 DO
+   $( N := N+1
+      V%N := C
+      C := RDCH()
+   $)
+   TERMINATOR := C
+   V%0 := N
+   RESULTIS FSET(Z, V)
+$)
+
+// Digit K of X is V%K, or 0 after the first N. The first one stands behind
+// the decimal point if E is 0.
+
+AND WRITEFP(X, W, D) BE
+$( LET V, E, N = VEC 5, 0, 0
+   UNLESS !X=0 DO
+   $( E := FSCALE(X)
+      N := E+D > 9 -> 9, E+D            // more would mean nothing
+      IF FDIGITS(V, N)~=0 DO            // 9.96 has become 10.0
+      $( E, N := E+1, N+1
+         IF N>1 DO V%N := '0'
+      $)
+   $)
+   IF N<=0 DO E := 0
+   IF D>0 DO W := W-D-1
+   W := W - (E>0 -> E, 1)
+   IF !X<0 & N>0 DO W := W-1
+   FOR I = 1 TO W DO WRCH('*S')
+   IF !X<0 & N>0 DO WRCH('-')
+   IF E<=0 DO WRCH('0')
+   FOR K = (E>0 -> 1, E+1) TO E+D DO
+   $( IF K=E+1 DO WRCH('.')
+      WRCH(1<=K<=N -> V%K, '0')
+   $)
+$)
+
+AND WRITEFE(X, W, D) BE
+$( LET V, E = VEC 5, 1
+   IF D>8 DO D := 8
+   FOR K = 1 TO D+1 DO V%K := '0'
+   UNLESS !X=0 DO
+   $( E := FSCALE(X)
+      E := E + FDIGITS(V, D+1)
+   $)
+   FOR I = 1 TO W-D-(D>0 -> 6, 5)-(!X<0 -> 1, 0) DO WRCH('*S')
+   IF !X<0 DO WRCH('-')
+   WRCH(V%1)
+   IF D>0 DO WRCH('.')
+   FOR K = 2 TO D+1 DO WRCH(V%K)
+   WRITES(E<1 -> "E-", "E+")
+   E := ABS(E-1)
+   WRCH(E/10 + '0'); WRCH(E REM 10 + '0')
+$)

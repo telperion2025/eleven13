@@ -1,0 +1,78 @@
+	.TITLE	FORREW	FORTRAN library: REWIND, BACKSPACE, ENDFILE
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; Assembled after FORDEF. R0 is the unit.
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+$REW::	JSR	PC,FIND
+	CLR	L.BLK(R4)
+	CLR	L.POS(R4)
+	CLR	L.COL(R4)
+	RTS	PC
+
+$ENF::	JSR	PC,FIND			; the data end here
+	MOV	L.BLK(R4),L.EBLK(R4)
+	MOV	L.POS(R4),L.EPOS(R4)
+	BIT	#F.NEW,L.FLAG(R4)
+	BNE	1$
+	BIS	#F.CUT,L.FLAG(R4)
+1$:	RTS	PC
+
+$BSP::	JSR	PC,FIND
+	BIT	#F.UNF,L.FLAG(R4)
+	BNE	5$
+	JSR	PC,2$			; back over the end of the last line
+	BCS	1$			; and over the one before it
+	JSR	PC,2$
+	BCS	1$
+	JSR	PC,$GBYTE
+1$:	RTS	PC
+
+2$:	JSR	PC,BACK			; back over one LF
+	BCS	3$
+	JSR	PC,$GBYTE
+	BCS	4$
+	MOV	R0,-(SP)
+	JSR	PC,BACK
+	CMPB	(SP)+,#12
+	BNE	2$
+3$:	RTS	PC
+4$:	CLR	R0
+	BR	2$
+
+5$:	JSR	PC,BACK			; the length is behind the record
+	JSR	PC,BACK
+	BCS	7$
+	JSR	PC,$GWORD
+	BCS	7$
+	ADD	#3,R1			; bytes+1 -> all of the record
+6$:	JSR	PC,BACK
+	BCS	7$
+	DEC	R1
+	BNE	6$
+7$:	RTS	PC
+
+; Back one byte. C is set at the start.
+
+BACK:	TST	L.POS(R4)
+	BNE	1$
+	TST	L.BLK(R4)
+	BEQ	2$
+	DEC	L.BLK(R4)
+	MOV	#512.,L.POS(R4)
+1$:	DEC	L.POS(R4)
+	CLC
+	RTS	PC
+2$:	SEC
+	RTS	PC
+
+FIND:	JSR	PC,$LOOKU
+	BEQ	1$
+	BIT	#F.TTY,L.FLAG(R4)
+	BEQ	2$
+1$:	TST	(SP)+			; nothing to do
+2$:	RTS	PC
+
+	.END

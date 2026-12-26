@@ -1,0 +1,24 @@
+// How many ways are there to put N queens on a board of N by N, so that
+// none attacks another? The three sets of attacked places are bits of words.
+
+GET "LIBHDR"
+
+STATIC $( COUNT = 0; ALL = 0 $)
+
+LET TRY(LEFT, DOWN, RIGHT) BE
+TEST DOWN=ALL
+THEN COUNT := COUNT+1
+OR   $( LET FREE = ALL & ~(LEFT | DOWN | RIGHT)
+        UNTIL FREE=0 DO
+        $( LET Q = FREE & -FREE         // the last free place in the row
+           FREE := FREE-Q
+           TRY((LEFT|Q)<<1, DOWN|Q, (RIGHT|Q)>>1)
+        $)
+     $)
+
+LET START() BE
+FOR N = 1 TO 8 DO
+$( COUNT, ALL := 0, (1<<N)-1
+   TRY(0, 0, 0)
+   WRITEF("%N queens: %N*N", N, COUNT)
+$)

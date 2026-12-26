@@ -1,0 +1,71 @@
+	.TITLE	FORDAT	FORTRAN library: date
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; CALL DATE(D)		D is 9 bytes: 26-DEC-76
+; CALL IDATE(M,D,Y)	month, day and the year without its century
+
+	.MCALL	.DATE
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+; R1, R2, R3 := month, day, year, or 0 if RT-11 has not been told
+
+TODAY:	.DATE
+	CLR	R1
+	CLR	R2
+	CLR	R3
+	TST	R0
+	BEQ	1$
+	MOV	R0,R3
+	BIC	#177740,R3
+	ADD	#72.,R3
+	MOV	R0,R1
+	SWAB	R1
+	ASR	R1
+	ASR	R1
+	BIC	#177760,R1
+	MOV	R0,R2
+	ASL	R2
+	ASL	R2
+	ASL	R2
+	SWAB	R2
+	BIC	#177740,R2
+1$:	RTS	PC
+
+DATE::	JSR	PC,TODAY
+	MOV	2(R5),R4
+	MOV	R2,R0
+	JSR	PC,TWO
+	MOVB	#'-,(R4)+
+	MOV	R1,R2
+	ASL	R1
+	ADD	R2,R1
+	MOVB	MONTHS(R1),(R4)+
+	MOVB	MONTHS+1(R1),(R4)+
+	MOVB	MONTHS+2(R1),(R4)+
+	MOVB	#'-,(R4)+
+	MOV	R3,R0
+	JMP	TWO
+
+IDATE::	JSR	PC,TODAY
+	MOV	R1,@2(R5)
+	MOV	R2,@4(R5)
+	MOV	R3,@6(R5)
+	RTS	PC
+
+TWO:	MOVB	#'0,(R4)		; write R0 with two digits at R4
+1$:	CMP	R0,#10.
+	BLT	2$
+	INCB	(R4)
+	SUB	#10.,R0
+	BR	1$
+2$:	INC	R4
+	ADD	#'0,R0
+	MOVB	R0,(R4)+
+	RTS	PC
+
+MONTHS:	.ASCII	/   JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC/
+	.EVEN
+
+	.END

@@ -1,0 +1,108 @@
+// TEK: drawing on a Tektronix 4010. It is on the second serial line, at
+// 176500, if there is one, and otherwise it is the console terminal.
+//
+// Put GET "TEK" after GET "LIBHDR". The screen is 1024 points wide and 780
+// high; 0,0 is at the bottom left.
+//
+//      ERASE()                 clear the screen
+//      MOVETO(X, Y)            go there without drawing
+//      DRAWTO(X, Y)            draw a line from the last point
+//      PLOTTEXT(X, Y, S)       write the string S with its corner there
+//      CROSSHAIR(V)            let the user point: V!0 and V!1 become the
+//                              position, the result is the key
+//      SINE(A, R)  COSINE(A, R)        R times the sine or cosine of A
+//                              degrees; keep A between -32000 and 32000
+
+STATIC $( TEKLINE = 0; TEKX = 0; TEKY = 0 $)
+
+MANIFEST $( TEKCSR = #176500>>1 $)      // serial line: input status, input,
+                                        // output status, output
+
+// Send a character. TTYOUT sends it as it is; with WRCH, RT-11 would begin
+// a new line after 80 characters, which ends drawing.
+
+LET TEKOUT(C) BE
+$( IF TEKLINE=0 DO TEKLINE := PROBE(TEKCSR) -> TEKCSR, -1
+   TEST TEKLINE=-1
+   THEN TTYOUT(C)
+   OR   $( WHILE (TEKLINE!2 & #200) = 0 LOOP
+           TEKLINE!3 := C
+        $)
+$)
+
+AND TEKIN() = VALOF                     // the next character, without echo
+$( IF TEKLINE=-1 RESULTIS RDCH()
+   WHILE (TEKLINE!0 & #200) = 0 LOOP
+   RESULTIS TEKLINE!1 & #177
+$)
+
+AND ERASE() BE
+$( LET T = 0
+   TEKOUT(27); TEKOUT('*P')
+   T := TIME()                          // the flash takes a second
+   UNTIL ABS(TIME()-T) > 60 LOOP
+   TEKX, TEKY := 0, 0
+$)
+
+AND TEKPOINT(X, Y) BE                   // as four characters
+$( TEKOUT(#40 + ((Y>>5) & 31))
+   TEKOUT(#140 + (Y&31))
+   TEKOUT(#40 + ((X>>5) & 31))
+   TEKOUT(#100 + (X&31))
+   TEKX, TEKY := X, Y
+$)
+
+AND MOVETO(X, Y) BE
+$( TEKOUT(29)                           // the next line is a dark one
+   TEKPOINT(X, Y)
+$)
+
+// Text and other output end drawing, so begin each line with a move.
+
+AND DRAWTO(X, Y) BE
+$( MOVETO(TEKX, TEKY)
+   TEKPOINT(X, Y)
+   TEKOUT(31)                           // back to writing text
+$)
+
+AND PLOTTEXT(X, Y, S) BE
+$( MOVETO(X, Y)
+   TEKOUT(31)
+   FOR I = 1 TO S%0 DO TEKOUT(S%I)
+$)
+
+AND CROSSHAIR(V) = VALOF                // key, x, y in five characters
+$( LET KEY, HIGH = 0, 0
+   RAWKEYS(TRUE)
+   TEKOUT(27); TEKOUT(26)
+   KEY := TEKIN() REPEATWHILE KEY<'*S'   // RT-11 adds a line feed to each
+                                        // carriage return
+   FOR I = 0 TO 1 DO
+   $( HIGH := TEKIN() & 31
+      V!I := (HIGH<<5) + (TEKIN() & 31)
+   $)
+   IF TEKLINE=-1 DO TEKIN()             // the return at the end; RT-11 must
+   RAWKEYS(FALSE)                       // not echo it into the drawing
+   RESULTIS KEY
+$)
+
+AND SINE(A, R) = VALOF
+$( LET T = TABLE
+          0,   175,   349,   523,   698,   872,  1045,  1219,  1392,  1564,
+       1736,  1908,  2079,  2250,  2419,  2588,  2756,  2924,  3090,  3256,
+       3420,  3584,  3746,  3907,  4067,  4226,  4384,  4540,  4695,  4848,
+       5000,  5150,  5299,  5446,  5592,  5736,  5878,  6018,  6157,  6293,
+       6428,  6561,  6691,  6820,  6947,  7071,  7193,  7314,  7431,  7547,
+       7660,  7771,  7880,  7986,  8090,  8192,  8290,  8387,  8480,  8572,
+       8660,  8746,  8829,  8910,  8988,  9063,  9135,  9205,  9272,  9336,
+       9397,  9455,  9511,  9563,  9613,  9659,  9703,  9744,  9781,  9816,
+       9848,  9877,  9903,  9925,  9945,  9962,  9976,  9986,  9994,  9998,
+      10000
+   A := A REM 360
+   IF A<0 DO A := A+360
+   IF A>=180 RESULTIS -SINE(A-180, R)
+   IF A>90 DO A := 180-A
+   RESULTIS MULDIV(R, T!A, 10000)
+$)
+
+AND COSINE(A, R) = SINE(A+90, R)

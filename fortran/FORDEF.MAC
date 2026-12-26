@@ -1,0 +1,44 @@
+; FORDEF: what the parts of the FORTRAN library have in common
+
+	.NLIST	BEX
+
+; The block that describes an open unit
+
+L.NEXT	= 0			; the next one
+L.UNIT	= 2			; number of the unit
+L.CHAN	= 4			; RT-11's channel
+L.FLAG	= 6			; see below
+L.BLK	= 10			; where we are: block
+L.POS	= 12			;   and byte in it
+L.HAVE	= 14			; the block that is in the buffer, or -1
+L.DIRT	= 16			; not 0: the buffer must be written
+L.EBLK	= 20			; the end of the data: block
+L.EPOS	= 22			;   and byte in it
+L.RECL	= 24			; direct access: bytes in a record
+L.MAXR	= 26			;   number of records, or 0
+L.ASSV	= 30			;   address of the associated variable, or 0
+L.LEN	= 32			; blocks in the file
+L.COL	= 34			; state of the line, as TTYCOL
+L.NAME	= 36			; device, name and type
+L.BUFF	= 46			; a block of the file
+L.SIZE	= 1046
+
+F.TTY	= 1			; the terminal
+F.CC	= 2			; the first character controls the paper
+F.NEW	= 4			; made with .ENTER
+F.READ	= 10			; only for reading
+F.SCR	= 20			; goes away at the end
+F.DIR	= 40			; direct access
+F.CUT	= 100			; an old file that was written from the start
+F.DEL	= 200			; to be deleted when it is closed
+F.NOCC	= 400			; no CR and LF
+F.UNF	= 1000			; read or written without format
+
+; Types of FORTRAN's variables
+
+T.INT	= 1
+T.REAL	= 2
+T.LOG	= 3
+T.BYTE	= 4
+T.INT4	= 5
+T.STR	= 6

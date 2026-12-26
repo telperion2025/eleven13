@@ -1,0 +1,21 @@
+// Reads and writes real numbers. test_bcpl.py has the right answers. At the end
+// it waits, and the test calls the arithmetic itself.
+
+GET "LIBHDR"
+GET "FLT"
+LET P(S) BE
+$( LET X = VEC 1
+   TEST FSET(X, S) THEN $( WRITEF("[%S]", S); WRITEFP(X, 10, 3); WRITEFP(X, 9, 0); WRITEFE(X, 12, 4); WRITEFE(X,8,0); WRITEFE(X, 15, 8) $)
+   OR WRITEF("[%S] no", S)
+   NEWLINE()
+$)
+LET START() BE
+$( LET X, Y, Z = VEC 1, VEC 1, VEC 1
+   P("0"); P("1"); P("-1.5"); P("3.14159265"); P("0.9996"); P("-0.0004"); P("0.0005"); P("9999.9999"); P("1E38"); P("-1.5E-7"); P("123456789"); P(".5"); P("0.5"); P("2.5"); P("12."); P("."); P("1E"); P("X"); P("1E5X"); P("-"); P("")
+   FLOAT(-3, X); FLOAT(4, Y); FMUL(X, Y, Z); WRITEFP(Z, 8, 2); FSUB(X, Y, Z); WRITEFP(Z, 8, 2); FDIV(X, Y, Z); WRITEFP(Z, 8, 2); WRITEF(" %N %N %N", FCOMP(X, Y), FCOMP(Y, X), FCOMP(X, X))
+   FATAN2(Y, X, Z); WRITEFP(Z, 9, 5); FLOG(Y, Z); WRITEFP(Z, 9, 5); FATAN(Y, Z); WRITEFP(Z, 9, 5); FDIV(X, Y, Z); FMUL(Z, Y, X); WRITEF(" %N*N", FIX(X))
+   WRITES("Number? ")
+   FREAD(X); WRITEFP(X, 0, 2); NEWLINE()
+   WRITES("Wait? "); RDCH()
+   FLOAT(0, Y); FDIV(X, Y, Z)
+$)

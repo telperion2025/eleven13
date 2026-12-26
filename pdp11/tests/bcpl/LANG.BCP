@@ -1,0 +1,110 @@
+// A broad test of the language. bootstrap.py runs it too, and both must print
+// the same.
+
+GET "LIBHDR"
+GLOBAL $( GX:150; GF:151 $)
+STATIC $( ST = 5; SV = 0; SS = "stat" $)
+MANIFEST $( M1 = 3; M2 = M1*4+1 $)
+
+LET P1(N) BE WRITEF("%N ", N)
+AND P2(A, B) BE WRITEF("%N,%N ", A, B)
+AND NL() BE NEWLINE()
+AND ID(X) = X
+AND ADD3(A, B, C) = A+B+C
+AND GF(X, Y) = X*10+Y
+
+AND ARITH(A, B) BE
+$( P1(A+B); P1(A-B); P1(A*B); P1(A/B); P1(A REM B); P1(-A); P1(~A)
+   P1(ABS A); P1(A&B); P1(A|B); P1(A EQV B); P1(A NEQV B)
+   P1(A<<3); P1(A>>3); P1(A<<9); P1(A>>9); P1(A<<(B&15)); P1(A>>(B&15)); P1(A<<8); P1(A>>8); P1(A>>1); P1(A<<1); P1(A<<15); P1(A>>15)
+   P1(A<B); P1(A>B); P1(A<=B); P1(A>=B); P1(A=B); P1(A~=B)
+   P1(A*8); P1(A*10); P1(A+1); P1(A-1); P1(7-A); P1(A&#377); P1(A|#377)
+   P1(ID(A)-ID(B)); P1(A-ID(B)); P1(ID(A)-B); P1(A&ID(B)); P1(ID(A)&ID(B)); P1(ID(A)|B)
+   P1((A+B)-(A-B)); P1(((A+1)-(B-2))-((A-3)-(B+4))); P1((A+1 & B+2) | (A-1 & B-2))
+   P1(ID(A)*ID(B)); P1(A*ID(B)+ID(A)*B); P1((A+1)*(B+1)); P1(ID(A)/(ID(B)|1))
+   P1(A>B -> A, B); P1((A>B -> A, B) - (A<B -> A, B)); P1(A<B & B>0 | A=7); P1((A<B) & (B>0)); P1(NOT(A<B))
+   NL()
+$)
+
+AND STORE() BE
+$( LET V = VEC 10
+   LET W, S, T = VEC 5, "hello", VEC 6
+   LET I, J = 3, 4
+   FOR K = 0 TO 10 DO V!K := K*K
+   V!I := V!I+1; V!(I+1) := V!(I+1)-1; V!J := V!J+I; V!I := V!I*2; V!5 := V!I - V!J
+   V!6 := V!6 & 7; V!7 := V!7 | J; V!7 := V!7 & I; V!8 := V!8 - I
+   V!(ID(9)) := ID(7); V!(ID(10)) := V!(ID(10)) + ID(3)
+   FOR K = 0 TO 10 DO P1(V!K)
+   !W := V; W!1 := V+2; P1(W!1!3); P1(!(W!1)); P1(!V); W!1!0 := 99; P1(V!2)
+   ST := ST+I; P1(ST); SV := @I; !SV := 77; P1(I); GX := V; P1(GX!2); GX!1 := GX!1+GX!2; P1(V!1)
+   WRITES(SS)
+   FOR K = 0 TO S%0 DO T%K := S%K
+   T%1 := 'J'; T%2 := T%3; T%(ID(3)) := T%1+1; T%ID(4) := ID('z'); WRITES(T); P1(T%1); I := 5; P1(S%I+S%1); P1("abc"%2)
+   P1(T%1='J'); P1(T%1='K'); P1(T%5=0); P1((TABLE 10,20,M2,40)!2); I := 3; P1((TABLE 10,20,-30,40)!I); WRITES((TABLE "one","two")!1)
+   P1(@V!3-V); P1(@I - @I)
+   NL()
+$)
+
+AND FLOW(N) BE
+$( LET C = 0
+   FOR I = N TO N+5 DO $( IF I=N+1 LOOP; IF I=N+4 BREAK; P1(I) $)
+   FOR I = 10 TO 0 BY -3 DO P1(I)
+   FOR I = 5 TO 4 DO P1(I)
+   FOR I = N TO ID(N)-1 DO P1(I)
+   WHILE C<3 DO $( C := C+1; P1(C) $)
+   UNTIL C=0 DO C := C-1
+   $( C := C+1; IF C=2 LOOP; P1(C) $) REPEATUNTIL C>=4
+   C := C-1 REPEATWHILE C>0
+   $( C := C+1; IF C>5 BREAK $) REPEAT
+   P1(C)
+   FOR I = -2 TO 9 DO SWITCHON I INTO
+   $( CASE 0: P1(100); CASE 1: P1(101); ENDCASE
+      CASE 2: LOOP
+      CASE 3: CASE 4: CASE 5: P1(I*11); ENDCASE
+      CASE 8: P1(108); ENDCASE
+      DEFAULT: P1(-1)
+   $)
+   FOR I = 1 TO 5 DO SWITCHON I*100 INTO $( CASE 100: P1(1); ENDCASE; CASE 300: P1(3); CASE 500: P1(5) $)
+   FOR I = 1 TO 8 DO SWITCHON I*1000 INTO $( CASE 1000: P1(1); ENDCASE; CASE 3000: P1(3); ENDCASE; CASE 5000: P1(5); ENDCASE; CASE 4000: CASE 6000: CASE 7000: P1(7); ENDCASE; DEFAULT: P1(0) $)
+   P1(VALOF $( FOR I = 1 TO 100 IF I*I>200 RESULTIS I; RESULTIS 0 $))
+   P1(N + VALOF $( LET Q = 5; RESULTIS Q+N $)); P1(ADD3(1, ADD3(2,3,4), VALOF RESULTIS N))
+   P1(1<N<9); P1(1<N<=N<100); TEST N=3 & (N>1 | ID(N)=2) THEN P1(1) OR P1(2)
+   UNLESS N=3 | N=4 DO P1(9); IF (N&1)=0 DO P1(8); IF (N&1)~=0 DO P1(7); IF (N&ID(1))=0 DO P1(6)
+   IF ~(N=3) DO P1(5); IF NOT(N=3 & C=6) DO P1(4); IF N DO P1(3); IF -128<=N<=127 DO P1(2); IF ST%0=8 DO P1(88); IF N>4 LOGOR N<2 DO P1(12)
+   NL()
+$)
+
+AND NEST(A) = VALOF
+$( LET F(X) = X=0 -> 0, G(X-1)+1
+   AND G(X) = X=0 -> 100, F(X-1)+1
+   STATIC $( Z = 40; Y = "inner" $)
+   MANIFEST $( K = 2 $)
+   GLOBAL $( Q:152 $)
+   LET FN = F
+   Q := 5
+   Z := Z+K+Q
+   WRITES(Y)
+   P1(FN(5)); P1(FN(6)); P1((A>0 -> F, G)(4))
+   RESULTIS Z
+$)
+
+AND FIB(N) = N<2 -> N, FIB(N-1)+FIB(N-2)
+
+AND VARGS(A, B, C) BE $( LET T = @A; P1(T!0+T!1+T!2) $)
+
+AND START() BE
+$( LET FT = TABLE 0, 0
+   ARITH(7, 3); ARITH(-7, 3); ARITH(7, -3); ARITH(-300, -7); ARITH(12345, 678); ARITH(-32768, 5); ARITH(1, 32767)
+   STORE()
+   FLOW(3); FLOW(4); FLOW(-2)
+   P1(NEST(1)); P1(NEST(0)); P1(FIB(15)); P1(GF(3,4)); VARGS(1,2,3)
+   FT!1 := ID; P1((FT!1)(9)); P1((ID)(M2)); P1(MULDIV(1000,3000,700)); P1(RESULT2); P1(MULDIV(-1000,3000,701)); P1(RESULT2)
+   WRITEF("[%S][%C][%N][%I5][%U5][%O6][%X4][%%]*N", "a**b*"c", 'x', -5, -42, -1, #1234, #XBEEF)
+   WRITED(-5, 6); WRITED(12345, 3); WRITEN(-32768); P1(COMPSTRING("abc","ABD")); P1(CAPITALCH('q')); NL()
+   WRITES("split *
+          *string*N")
+   { LET A, B = 1, 2; A, B := B, A; P2(A, B) }
+   { LET X = GETVEC(100); LET Y = GETVEC(50); X!100 := 5; Y!50 := 6; FREEVEC(X); X := GETVEC(20); FREEVEC(Y); Y := GETVEC(200); P1(X!0-X!0); P1(MAXVEC()>500) }
+   NL()
+   FOR I = 1 TO 3 DO P1(RANDOM(100)); NL()
+$)

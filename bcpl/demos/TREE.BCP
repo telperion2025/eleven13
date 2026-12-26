@@ -1,0 +1,29 @@
+// Plant trees with the crosshair of a Tektronix 4010. A digit is the height
+// of a tree, E erases, Q ends.
+
+GET "LIBHDR"
+GET "TEK"
+
+LET TREE(X, Y, ANGLE, LENGTH, DEPTH) BE
+$( LET X1 = X + COSINE(ANGLE, LENGTH)
+   LET Y1 = Y + SINE(ANGLE, LENGTH)
+   MOVETO(X, Y)
+   DRAWTO(X1, Y1)
+   IF DEPTH=0 RETURN
+   LENGTH := LENGTH*3/4
+   TREE(X1, Y1, ANGLE + 10 + RANDOM(20), LENGTH, DEPTH-1)
+   TREE(X1, Y1, ANGLE - 10 - RANDOM(20), LENGTH, DEPTH-1)
+$)
+
+LET START() BE
+$( LET V, KEY = VEC 1, 'E'
+   RANDSEED(TIME())
+   $( IF KEY='E' DO
+      $( ERASE()
+         PLOTTEXT(0, 740, "POINT AND TYPE 1 TO 9: A TREE. E: ERASE. Q: QUIT")
+      $)
+      IF '1'<=KEY<='9' DO TREE(V!0, V!1, 90, 20 + (KEY-'0')*12, 6)
+      KEY := CAPITALCH(CROSSHAIR(V))
+   $) REPEATUNTIL KEY='Q'
+   PLOTTEXT(0, 700, "")
+$)

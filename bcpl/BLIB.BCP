@@ -1,0 +1,282 @@
+// BLIB: the part of the BCPL library that is written in BCPL. Compiled
+// with BCPLRT as the run time system, it makes the complete one.
+
+GET "LIBHDR"
+
+MANIFEST $(                     // fields of a stream; see BCPLRT.MAC
+S.CHAN = 0; S.PTR = 1; S.CNT = 2; S.BLK = 3
+S.PB = 4; S.LAST = 5; S.BUF = 6; S.ERR = 7
+S.SIZE = 8
+JSW = #44/2                     // RT-11 job status word
+$)
+
+STATIC $( FREEL = 0; CHANMAP = 0; SEED = 1 $)
+
+// Store. A vector is preceded by its size.
+
+LET GETVEC(N) = VALOF
+$( LET P, Q, H = @FREEL, 0, HEAPTOP>>1
+   IF N<0 RESULTIS 0
+   N := N+2
+   UNTIL !P=0 DO                        // the first one that is big enough
+   $( Q := !P
+      IF Q!(-1) >= N DO
+      $( IF Q!(-1) > N+8 DO             // use the end of it
+         $( Q!(-1) := Q!(-1) - N
+            Q := Q + Q!(-1)
+            Q!(-1) := N
+            RESULTIS Q
+         $)
+         !P := !Q
+         RESULTIS Q
+      $)
+      P := Q
+   $)
+   IF N > MAXVEC()+2 RESULTIS 0
+   !H := N
+   HEAPTOP := (H+N)<<1
+   STACKLIM := HEAPTOP + #200
+   RESULTIS H+1
+$)
+
+// The largest vector there is room for, if 300 words are left for the stack.
+
+AND MAXVEC() = VALOF
+$( LET N = 0
+   N := @N - (HEAPTOP>>1) - 302
+   RESULTIS N<0 -> 0, N
+$)
+
+AND FREEVEC(V) BE UNLESS V=0 DO
+$( LET N = V!(-1)
+   TEST V-1+N = (HEAPTOP>>1)
+   THEN $( HEAPTOP := (V-1)<<1          // the last one goes back
+           STACKLIM := HEAPTOP + #200
+        $)
+   OR   $( !V := FREEL
+           FREEL := V
+        $)
+$)
+
+// Streams
+
+AND NEWSTREAM() = VALOF
+$( LET C, S = 0, 0
+   UNTIL (CHANMAP & (1<<C)) = 0 DO C := C+1
+   IF C>14 RESULTIS 0                   // RT-11 needs channel 15 itself
+   S := GETVEC(S.SIZE+255)
+   IF S=0 RESULTIS 0
+   CHANMAP := CHANMAP | (1<<C)
+   FOR I = 0 TO S.SIZE-1 DO S!I := 0
+   S!S.CHAN := C
+   S!S.BUF := (S+S.SIZE)<<1
+   S!S.PTR := S!S.BUF
+   RESULTIS S
+$)
+
+AND FREESTREAM(S) BE
+$( CHANMAP := CHANMAP & ~(1 << S!S.CHAN)
+   FREEVEC(S)
+$)
+
+// Open the file that a specification of four RADIX-50 words names.
+
+AND FINDSPEC(SPEC, OUTFILE) = VALOF
+$( LET S = NEWSTREAM()
+   IF S=0 RESULTIS 0
+   TEST OUTFILE
+   THEN $( S!S.CNT := 512
+           IF OPENOUT(S!S.CHAN, SPEC, 0) >= 0 RESULTIS S
+        $)
+   OR   IF OPENIN(S!S.CHAN, SPEC) >= 0 RESULTIS S
+   FREESTREAM(S)
+   RESULTIS 0
+$)
+
+AND FINDNAME(NAME, OUTFILE) = VALOF
+$( LET V = VEC 43
+   IF COMPSTRING(NAME, "TT:")=0 RESULTIS OUTFILE -> TTYOUTSTR, TTYINSTR
+   UNLESS CSI(NAME, V, 0, 0) RESULTIS 0
+   RESULTIS FINDSPEC(V+15, OUTFILE)
+$)
+
+AND FINDINPUT(NAME) = FINDNAME(NAME, FALSE)
+
+AND FINDOUTPUT(NAME) = FINDNAME(NAME, TRUE)
+
+AND DELETEFILE(NAME) = VALOF
+$( LET V = VEC 43
+   LET S, R = 0, FALSE
+   UNLESS CSI(NAME, V, 0, 0) RESULTIS FALSE
+   S := NEWSTREAM()
+   IF S=0 RESULTIS FALSE
+   R := DELFILE(S!S.CHAN, V+15) = 0
+   FREESTREAM(S)
+   RESULTIS R
+$)
+
+AND SELECTINPUT(S) BE CIS := S
+
+AND SELECTOUTPUT(S) BE COS := S
+
+AND INPUT() = CIS
+
+AND OUTPUT() = COS
+
+AND ENDREAD() BE
+$( IF CIS!S.CHAN >= 0 DO
+   $( PURGECH(CIS!S.CHAN)
+      FREESTREAM(CIS)
+   $)
+   CIS := TTYINSTR
+$)
+
+// The result is FALSE if the file could not be written completely.
+
+AND ENDWRITE() = VALOF
+$( LET S, R = COS, TRUE
+   IF S!S.CHAN >= 0 DO
+   $( UNTIL S!S.CNT=512 DO WRCH(0)
+      R := S!S.ERR = 0
+      CLOSECH(S!S.CHAN)
+      FREESTREAM(S)
+   $)
+   COS := TTYOUTSTR
+   RESULTIS R
+$)
+
+// Writing
+
+AND NEWLINE() BE WRCH('*N')
+
+AND NEWPAGE() BE WRCH('*P')
+
+AND WRITES(S) BE FOR I = 1 TO S%0 DO WRCH(S%I)
+
+AND WRITEN(N) BE WRITED(N, 0)
+
+AND WRITED(N, W) BE
+$( IF N<0 DO W := W-1
+   PUTDIGITS(ABS N, W, N<0)
+$)
+
+AND WRITEU(N, W) BE PUTDIGITS(N, W, FALSE)
+
+// N is taken as unsigned.
+
+AND PUTDIGITS(N, W, MINUS) BE
+$( LET V = VEC 6
+   LET I = 0
+   WHILE N<0 | I=0 | N>0 DO
+   $( LET Q = N<0 -> (N>>1)/5, N/10
+      V!I := N - Q*10
+      N := Q
+      I := I+1
+   $)
+   FOR J = I+1 TO W DO WRCH('*S')
+   IF MINUS DO WRCH('-')
+   $( I := I-1
+      WRCH(V!I + '0')
+   $) REPEATUNTIL I=0
+$)
+
+AND WRITEOCT(N, D) BE
+$( IF D>1 DO WRITEOCT(N>>3, D-1)
+   WRCH((N&7) + '0')
+$)
+
+AND WRITEHEX(N, D) BE
+$( IF D>1 DO WRITEHEX(N>>4, D-1)
+   WRCH("0123456789ABCDEF" % ((N&15) + 1))
+$)
+
+// %S string, %C character, %N number, %In number in n places, %Un the same
+// without sign, %On octal with n digits, %Xn hexadecimal, %% a % sign
+
+AND WRITEF(F, A, B, C, D, E, G, H, I, J, K, L) BE
+$( LET T, P = @A, 1
+   WHILE P <= F%0 DO
+   $( LET CH, N = F%P, 0
+      P := P+1
+      TEST CH ~= '%'
+      THEN WRCH(CH)
+      OR
+      $( CH := CAPITALCH(F%P)
+         P := P+1
+         IF CH='I' | CH='O' | CH='X' | CH='U' DO
+         $( N := CAPITALCH(F%P)
+            N := N<='9' -> N-'0', N-'A'+10
+            P := P+1
+         $)
+         SWITCHON CH INTO
+         $( DEFAULT:  WRCH(CH); LOOP
+            CASE 'S': WRITES(!T); ENDCASE
+            CASE 'C': WRCH(!T); ENDCASE
+            CASE 'N': WRITEN(!T); ENDCASE
+            CASE 'I': WRITED(!T, N); ENDCASE
+            CASE 'U': WRITEU(!T, N); ENDCASE
+            CASE 'O': WRITEOCT(!T, N); ENDCASE
+            CASE 'X': WRITEHEX(!T, N); ENDCASE
+         $)
+         T := T+1
+      $)
+   $)
+$)
+
+// Reading. TERMINATOR is the character after the number.
+
+AND READN() = VALOF
+$( LET N, NEG = 0, FALSE
+   TERMINATOR := RDCH() REPEATWHILE TERMINATOR='*S' | TERMINATOR='*T' |
+                                    TERMINATOR='*N'
+   IF TERMINATOR='-' | TERMINATOR='+' DO
+   $( NEG := TERMINATOR='-'
+      TERMINATOR := RDCH()
+   $)
+   WHILE '0' <= TERMINATOR <= '9' DO
+   $( N := N*10 + TERMINATOR - '0'
+      TERMINATOR := RDCH()
+   $)
+   RESULTIS NEG -> -N, N
+$)
+
+// With RAWKEYS(TRUE), RDCH and KEYIN return a key as soon as it is typed,
+// and RT-11 does not echo it.
+
+AND RAWKEYS(ON) BE !JSW := ON -> !JSW | #10000, !JSW & ~#10000
+
+// Characters and strings
+
+AND GETBYTE(S, I) = S%I
+
+AND PUTBYTE(S, I, CH) BE S%I := CH
+
+AND PACKSTRING(V, S) = VALOF    // V!0 is the length; the result is S's size
+$( LET N = V!0
+   S!(N/2) := 0
+   FOR I = 0 TO N DO S%I := V!I
+   RESULTIS N/2
+$)
+
+AND UNPACKSTRING(S, V) BE FOR I = S%0 TO 0 BY -1 DO V!I := S%I
+
+AND CAPITALCH(CH) = 'a' <= CH <= 'z' -> CH-32, CH
+
+AND COMPSTRING(A, B) = VALOF    // negative, 0 or positive
+$( FOR I = 1 TO A%0 DO
+   $( LET D = 0
+      IF I > B%0 RESULTIS 1
+      D := CAPITALCH(A%I) - CAPITALCH(B%I)
+      UNLESS D=0 RESULTIS D
+   $)
+   RESULTIS A%0 - B%0
+$)
+
+AND RANDSEED(N) BE SEED := N
+
+// 1 to N. It depends on the high bits, because the low ones repeat soon.
+
+AND RANDOM(N) = VALOF
+$( SEED := SEED*25173 + 13849
+   RESULTIS MULDIV((SEED>>1) REM 32767, N, 32767) + 1
+$)

@@ -1,0 +1,70 @@
+	.TITLE	FORMAX	FORTRAN library: MAX and MIN
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; For all functions R5 is the address of the number of arguments, and their
+; addresses follow. The result is in R0, or R0 and R1.
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+AMAX0::	JSR	PC,MAX0
+	JMP	$FLT
+MAX1::	JSR	PC,AMAX1
+	JMP	$FIX
+AMIN0::	JSR	PC,MIN0
+	JMP	$FLT
+MIN1::	JSR	PC,AMIN1
+	JMP	$FIX
+
+MAX0::	MOV	(R5)+,R1
+	MOV	@(R5)+,R0
+	BR	2$
+1$:	CMP	@(R5)+,R0
+	BLE	2$
+	MOV	@-2(R5),R0
+2$:	DEC	R1
+	BGT	1$
+	RTS	PC
+
+MIN0::	MOV	(R5)+,R1
+	MOV	@(R5)+,R0
+	BR	2$
+1$:	CMP	@(R5)+,R0
+	BGE	2$
+	MOV	@-2(R5),R0
+2$:	DEC	R1
+	BGT	1$
+	RTS	PC
+
+AMAX1::	MOV	#1,-(SP)		; the sign of a difference that wins
+	BR	FIND
+AMIN1::	MOV	#-1,-(SP)
+
+FIND:	MOV	(R5)+,-(SP)		; how many
+	MOV	(R5)+,-(SP)		; where the winner is
+	BR	2$
+1$:	MOV	(R5),R2
+	MOV	2(R2),-(SP)
+	MOV	(R2),-(SP)
+	MOV	4(SP),R2
+	MOV	2(R2),-(SP)
+	MOV	(R2),-(SP)
+	JSR	PC,$CMF
+	BEQ	3$
+	BMI	4$
+	TST	4(SP)
+	BMI	3$
+	BR	5$
+4$:	TST	4(SP)
+	BPL	3$
+5$:	MOV	(R5),(SP)
+3$:	TST	(R5)+
+2$:	DEC	2(SP)
+	BGT	1$
+	MOV	(SP)+,R2
+	MOV	(R2)+,R0
+	MOV	(R2),R1
+	CMP	(SP)+,(SP)+
+	RTS	PC
+
+	.END

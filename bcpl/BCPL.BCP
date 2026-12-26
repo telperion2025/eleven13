@@ -1,0 +1,780 @@
+// BCPL: a compiler for the PDP-11 under RT-11, written in BCPL.
+//
+//      .RUN BCPL
+//      *PROG                   compile PROG.BCP and make PROG.SAV
+//      *OUT=PROG               give the program another name
+//      *OUT=PROG,BASE.SAV      add PROG to a program compiled earlier
+//
+// It makes one pass over the source. Each procedure at the outer level is
+// read into a tree, translated to machine code in store, and written to
+// the program file, which begins as a copy of the run time system BCPLRT.
+// References to procedures further on are filled in at the end.
+//
+// The store is one vector. What must stay (names, outer declarations)
+// grows up from its start, and what belongs to one procedure (tree, inner
+// declarations, labels) grows down from its end.
+
+GET "LIBHDR"
+
+MANIFEST $(
+
+// Symbols of the language, and operators of the tree
+
+S.NUMBER = 1;     S.NAME = 2;       S.STRING = 3;     S.TRUE = 4
+S.FALSE = 5;      S.QUERY = 6;      S.LPAREN = 7;     S.RPAREN = 8
+S.SECTBRA = 9;    S.SECTKET = 10;   S.COMMA = 11;     S.SEMICOLON = 12
+S.COLON = 13;     S.ASS = 14;       S.VECAP = 15;     S.EOF = 16
+S.EQ = 20;        S.NE = 21;        S.LS = 22;        S.GE = 23
+S.GR = 24;        S.LE = 25         // S.x NEQV 1 is the opposite relation
+S.PLUS = 26;      S.MINUS = 27;     S.MULT = 28;      S.DIV = 29
+S.REM = 30;       S.LSHIFT = 31;    S.RSHIFT = 32;    S.LOGAND = 33
+S.LOGOR = 34;     S.EQV = 35;       S.NEQV = 36;      S.BYTE = 37
+S.COND = 38;      S.NOT = 39;       S.ABS = 40;       S.NEG = 41
+S.RV = 42;        S.LV = 43;        S.VALOF = 44;     S.TABLE = 45
+S.FNAP = 46
+S.LET = 50;       S.AND = 51;       S.BE = 52;        S.VEC = 53
+S.MANIFEST = 54;  S.STATIC = 55;    S.GLOBAL = 56;    S.IF = 57
+S.UNLESS = 58;    S.TEST = 59;      S.OR = 60;        S.WHILE = 61
+S.UNTIL = 62;     S.REPEAT = 63;    S.REPEATWHILE = 64; S.REPEATUNTIL = 65
+S.FOR = 66;       S.TO = 67;        S.BY = 68;        S.DO = 69
+S.SWITCHON = 70;  S.INTO = 71;      S.CASE = 72;      S.DEFAULT = 73
+S.ENDCASE = 74;   S.BREAK = 75;     S.LOOP = 76;      S.RETURN = 77
+S.RESULTIS = 78;  S.FINISH = 79;    S.GOTO = 80;      S.GET = 81
+S.SECTION = 82;   S.SEQ = 83;       S.FNDEF = 84;     S.RTDEF = 85
+S.VALDEF = 86
+
+// Kinds of declaration. FOLD puts the declaration in place of the name,
+// so these are operators of the tree too. A manifest is an S.NUMBER.
+
+K.LOC = 90                      // variable at an offset from R5
+K.GLO = 91                      // variable at an address: global or static
+K.STL = 92                      // static variable of an inner block: label
+K.FN = 93                       // outer procedure: address, or 0 if unknown
+K.LF = 94                       // inner procedure: label
+K.LAB = 95                      // label
+
+// Declaration:  kind, value, arguments or procedure,
+//               and in a block: hidden declaration, name, previous one
+// Name:         S.NAME or keyword, link, declaration, string ...
+
+// Entries in the list of things to correct in the code: position, kind, argument
+
+F.LAB = 1                       // a label is here
+F.JUMP = 2                      // short branch
+F.LONG = 3                      // branch that has to be a jump
+F.NULL = 4                      // branch to the next instruction
+F.ABS = 5                       // address of a label
+F.WORD = 6                      // the same divided by two
+F.FWD = 7                       // address of a procedure further on
+F.REL = 8                       // address, relative to the next word
+F.RELL = 9                      // label, relative to the next word
+
+// Machine code
+
+MOV = #010000;    CMP = #020000;    BIT = #030000;    BIC = #040000
+BIS = #050000;    ADD = #060000;    SUB = #160000;    BYTEOP = #100000
+CLR = #005000;    COM = #005100;    INC = #005200;    DEC = #005300
+NEG = #005400;    TST = #005700;    ROR = #006000;    ASR = #006200
+ASL = #006300;    SWAB = #000300;   JMP = #000100;    JSR = #004700
+BR = #000400;     BNE = #001000;    BEQ = #001400;    BGE = #002000
+BLT = #002400;    BGT = #003000;    BLE = #003400;    BPL = #100000
+BHIS = #103000
+
+IMM = #27;        ABSOL = #37;      PUSH = #46;       POP = #26
+FRAME = #65;      STACKP = #6       // operands: #, @#, -(SP), (SP)+, n(R5)
+
+// Sizes and numbers
+
+GLOBALS = #1000                 // address of the global vector
+MAXGLOB = 399
+G.STOP = GLOBALS+4
+H.ENTER = 0; H.MULT = 1; H.DIV = 2; H.REM = 3; H.SHL = 4; H.SHR = 5
+H.XOR = 6;   H.EQV = 7;  H.SWITCH = 8
+HELPERS = 90                    // globals with the addresses of those
+CODESIZE = 1700
+PATCHES = 150
+HASHSIZE = 32
+STACKSIZE = 600                 // besides the 300 words that MAXVEC leaves
+CH.OUT = 13;      CH.BASE = 14
+R.BCP = 3336;     R.SAV = 30462;  R.BCP1 = 3336; R.LRT = 19940
+R.SY = 31400
+$)
+
+GLOBAL $(
+CH:150;           LINE:151;         SYMB:152;         NLPEND:153
+DECVAL:154;       WORDV:155;        HASHV:156;        PERMP:157
+TEMPP:158;        TEMPTOP:159;      ERRORS:160;       CURLINE:161
+OLDIN:162;        OLDLINE:163;      SRCDEV:164
+CODE:166;         CP:167;           FIXP:168;         DEAD:169
+DATAL:170;        ENV:171;          PROC:172;         LOCTOP:173
+MAXLOC:174;       PUSHD:175;        SPLIST:176;       RETLAB:177
+RESLAB:178;       BREAKLAB:179;     LOOPLAB:180;      ENDLAB:181
+CASEL:182;        DEFLAB:183;       CURADDR:184;      OBUF:185
+OBLK:186;         HELPER:187;       PATCHV:188;       PATCHN:189
+GLIST:190;        ZERO:191;         INGET:192;        PROCS:193
+SYMLINE:194;      PUSHOP:195;       LEASTFREE:196
+$)
+
+// ---------------------------------------------------------------- errors
+
+LET ERRHEAD(L) BE
+$( IF INGET DO WRITES("GET file, ")
+   WRITEF("line %N: ", L)
+$)
+
+// An error in the syntax ends the compilation.
+
+AND SYNERR(MES) BE
+$( SELECTOUTPUT(TTYOUTSTR)
+   ERRHEAD(SYMLINE)
+   WRITES(MES)
+   IF SYMB=S.NAME DO WRITEF(", near %S", DECVAL+3)
+   NEWLINE()
+   STOP(1)
+$)
+
+AND FULL() BE SYNERR("the program is too large for the compiler")
+
+AND ERR(MES, N) BE
+$( ERRHEAD(CURLINE)
+   IF N DO WRITEF("%S ", N+3)
+   WRITES(MES)
+   NEWLINE()
+   ERRORS := ERRORS+1
+   IF ERRORS>20 DO STOP(1)
+$)
+
+// ---------------------------------------------------------------- store
+
+AND NEWPERM(N) = VALOF
+$( LET P = PERMP
+   PERMP := P+N
+   IF PERMP >= TEMPP DO FULL()
+   RESULTIS P
+$)
+
+AND LIST1(A) = VALOF
+$( TEMPP := TEMPP-1
+   IF PERMP >= TEMPP DO FULL()
+   !TEMPP := A
+   RESULTIS TEMPP
+$)
+
+AND LIST2(A, B) = VALOF
+$( LIST1(B)
+   RESULTIS LIST1(A)
+$)
+
+AND LIST3(A, B, C) = VALOF
+$( LIST1(C)
+   RESULTIS LIST2(A, B)
+$)
+
+AND LIST4(A, B, C, D) = VALOF
+$( LIST1(D)
+   RESULTIS LIST3(A, B, C)
+$)
+
+// ---------------------------------------------------------------- symbols
+
+AND RCH() BE
+$( CH := RDCH()
+   IF CH='*N' DO LINE := LINE+1
+$)
+
+AND LOOKUP() = VALOF            // the name in WORDV
+$( LET N, H, P = WORDV%0/2, 0, 0
+   FOR I = 0 TO N DO H := H + WORDV!I
+   H := HASHV + (H & (HASHSIZE-1))
+   P := !H
+   UNTIL P=0 DO
+   $( LET I = 0
+      WHILE I<=N & P!(3+I) = WORDV!I DO I := I+1
+      IF I>N RESULTIS P
+      P := P!1
+   $)
+   P := NEWPERM(N+4)
+   P!0, P!1, P!2 := S.NAME, !H, 0
+   FOR I = 0 TO N DO P!(3+I) := WORDV!I
+   !H := P
+   RESULTIS P
+$)
+
+AND RDNAME() = VALOF            // letters, digits, dots and underlines
+$( LET N = 0
+   WHILE 'A'<=CH<='Z' | 'a'<=CH<='z' | '0'<=CH<='9' | CH='.' | CH='_' DO
+   $( IF N=60 DO SYNERR("name too long")
+      N := N+1
+      WORDV%N := CAPITALCH(CH)
+      RCH()
+   $)
+   WORDV%0, WORDV%(N+1) := N, 0
+   IF N=0 RESULTIS 0
+   RESULTIS LOOKUP()
+$)
+
+AND DIGIT() = '0'<=CH<='9' -> CH-'0',
+              'A'<=CH<='F' -> CH-'A'+10,
+              'a'<=CH<='f' -> CH-'a'+10, 100
+
+AND RDNUM(RADIX) BE
+$( IF DIGIT()>=RADIX DO SYNERR("bad number")
+   DECVAL := 0
+   WHILE DIGIT()<RADIX DO
+   $( DECVAL := DECVAL*RADIX + DIGIT()
+      RCH()
+   $)
+   SYMB := S.NUMBER
+$)
+
+AND STRCH() = VALOF             // a character of a string, after *-escapes
+$( LET C = CH
+   IF C='*N' | C=ENDSTREAMCH DO SYNERR("end of line in a string")
+   RCH()
+   UNLESS C='**' RESULTIS C
+   C := CAPITALCH(CH)
+   RCH()
+   RESULTIS C='N' -> '*N', C='S' -> '*S', C='T' -> '*T', C='P' -> '*P',
+            C='C' -> '*C', C='B' -> '*B', C='E' -> 27, C
+$)
+
+AND RDSTRING() BE
+$( LET N = 0
+   UNTIL CH='*"' DO
+   $( IF CH='**' DO
+      $( RCH()                          // * at the end of a line:
+         IF CH='*N' DO                  // go on after the next *
+         $( RCH() REPEATUNTIL CH='**' | CH=ENDSTREAMCH
+            RCH()
+            LOOP
+         $)
+         UNRDCH()
+         CH := '**'
+      $)
+      N := N+1
+      IF N>255 DO SYNERR("string too long")
+      WORDV%N := STRCH()
+   $)
+   RCH()
+   WORDV%0, WORDV%(N+1) := N, 0
+   SYMB := S.STRING
+$)
+
+// If the next character is C the symbol is A, otherwise it is B.
+
+AND CHOOSE(C, A, B) BE
+$( SYMB := B
+   IF CH=C DO
+   $( SYMB := A
+      RCH()
+   $)
+$)
+
+AND NEXTSYMB() BE
+$( NLPEND := FALSE
+   $( LET C = CH
+      SYMLINE := LINE
+      IF 'A'<=C<='Z' | 'a'<=C<='z' DO
+      $( DECVAL := RDNAME()
+         SYMB := !DECVAL
+         IF SYMB=S.GET DO
+         $( PERFORMGET()
+            LOOP
+         $)
+         RETURN
+      $)
+      IF '0'<=C<='9' DO
+      $( RDNUM(10)
+         RETURN
+      $)
+      RCH()
+      SWITCHON C INTO
+      $( CASE '*N': NLPEND := TRUE
+         CASE '*S': CASE '*T': CASE '*P': LOOP
+
+         CASE '$':  UNLESS CH='(' | CH=')' DO SYNERR("bad symbol")
+                    SYMB := CH='(' -> S.SECTBRA, S.SECTKET
+                    RCH()
+                    DECVAL := RDNAME()
+                    RETURN
+         CASE '{':  SYMB, DECVAL := S.SECTBRA, 0; RETURN
+         CASE '}':  SYMB, DECVAL := S.SECTKET, 0; RETURN
+         CASE '#':  C := CAPITALCH(CH)
+                    IF C='X' | C='B' DO RCH()
+                    RDNUM(C='X' -> 16, C='B' -> 2, 8)
+                    RETURN
+         CASE '*"': RDSTRING(); RETURN
+         CASE '*'': DECVAL := STRCH()
+                    UNLESS CH='*'' DO SYNERR("' missing")
+                    RCH()
+                    SYMB := S.NUMBER
+                    RETURN
+         CASE '(':  SYMB := S.LPAREN; RETURN
+         CASE ')':  SYMB := S.RPAREN; RETURN
+         CASE ',':  SYMB := S.COMMA; RETURN
+         CASE ';':  SYMB := S.SEMICOLON; RETURN
+         CASE '?':  SYMB := S.QUERY; RETURN
+         CASE '@':  SYMB := S.LV; RETURN
+         CASE '!':  SYMB := S.VECAP; RETURN
+         CASE '%':  SYMB := S.BYTE; RETURN
+         CASE '+':  SYMB := S.PLUS; RETURN
+         CASE '**': SYMB := S.MULT; RETURN
+         CASE '=':  SYMB := S.EQ; RETURN
+         CASE '&':  SYMB := S.LOGAND; RETURN
+         CASE '|':  SYMB := S.LOGOR; RETURN
+         CASE ':':  CHOOSE('=', S.ASS, S.COLON); RETURN
+         CASE '-':  CHOOSE('>', S.COND, S.MINUS); RETURN
+         CASE '~':
+         CASE '^':  CHOOSE('=', S.NE, S.NOT); RETURN
+         CASE '\':  CHOOSE('=', S.NE, S.NOT)
+                    IF SYMB=S.NOT DO CHOOSE('/', S.LOGOR, S.NOT)
+                    RETURN
+         CASE '>':  CHOOSE('=', S.GE, S.GR)
+                    IF SYMB=S.GR DO CHOOSE('>', S.RSHIFT, S.GR)
+                    RETURN
+         CASE '<':  CHOOSE('=', S.LE, S.LS)
+                    IF SYMB=S.LS DO CHOOSE('<', S.LSHIFT, S.LS)
+                    RETURN
+         CASE '/':  IF CH='/' DO
+                    $( RCH() REPEATUNTIL CH='*N' | CH=ENDSTREAMCH
+                       LOOP
+                    $)
+                    IF CH='**' DO
+                    $( RCH()
+                       $( C := CH
+                          RCH()
+                       $) REPEATUNTIL C='**' & CH='/' | CH=ENDSTREAMCH
+                       RCH()
+                       LOOP
+                    $)
+                    CHOOSE('\', S.LOGAND, S.DIV)
+                    RETURN
+         CASE ENDSTREAMCH:
+                    IF INGET DO
+                    $( ENDREAD()
+                       SELECTINPUT(OLDIN)
+                       LINE, INGET := OLDLINE, FALSE
+                       CH := '*N'
+                       LOOP
+                    $)
+                    SYMB := S.EOF
+                    RETURN
+         DEFAULT:   SYNERR("bad symbol")
+      $)
+   $) REPEAT
+$)
+
+AND PERFORMGET() BE
+$( LET V, S = VEC 43, 0
+   WHILE CH='*S' | CH='*T' DO RCH()
+   IF INGET | CH ~= '*"' DO SYNERR("GET is not allowed here")
+   RCH()
+   RDSTRING()
+   IF CSI(WORDV, V, R.BCP, 0) DO
+   $( LET COLON = FALSE
+      FOR I = 1 TO WORDV%0 IF WORDV%I = ':' DO COLON := TRUE
+      S := FINDFILE(V+15, COLON)
+   $)
+   IF S=0 DO
+   $( WRITEF("%S: ", WORDV)
+      SYNERR("no such file")
+   $)
+   OLDIN, OLDLINE, INGET := INPUT(), LINE, TRUE
+   SELECTINPUT(S)
+   LINE := 1
+   RCH()
+$)
+
+// Without a device name, look first where the source is, then on the system
+// disk.
+
+AND FINDFILE(SPEC, DEVICE) = VALOF
+$( LET S = 0
+   UNLESS DEVICE DO SPEC!0 := SRCDEV
+   S := FINDSPEC(SPEC, FALSE)
+   IF S=0 & NOT DEVICE DO
+   $( SPEC!0 := R.SY
+      S := FINDSPEC(SPEC, FALSE)
+   $)
+   RESULTIS S
+$)
+
+// The keywords; S gives for each the symbol that it stands for.
+
+AND DECLSYMS() BE
+$( LET S = TABLE S.AND, S.ABS, S.BE, S.BREAK, S.BY, S.CASE, S.DO,
+                 S.DEFAULT, S.EQ, S.EQV, S.OR, S.ENDCASE, S.FALSE, S.FOR,
+                 S.FINISH, S.GOTO, S.GE, S.GR, S.GLOBAL, S.GET, S.IF,
+                 S.INTO, S.LET, S.LV, S.LE, S.LS, S.LOGOR, S.LOGAND,
+                 S.LOOP, S.LSHIFT, S.MANIFEST, S.NE, S.NOT, S.NEQV,
+                 S.SECTION, S.OR, S.RESULTIS, S.RETURN, S.REM, S.RSHIFT,
+                 S.RV, S.REPEAT, S.REPEATWHILE, S.REPEATUNTIL, S.SWITCHON,
+                 S.STATIC, S.SECTION, S.TO, S.TEST, S.TRUE, S.DO, S.TABLE,
+                 S.UNTIL, S.UNLESS, S.VEC, S.VALOF, S.WHILE
+   LET W, N = "AND ABS BE BREAK BY CASE DO DEFAULT EQ EQV ELSE ENDCASE *
+              *FALSE FOR FINISH GOTO GE GR GLOBAL GET IF INTO LET LV LE LS *
+              *LOGOR LOGAND LOOP LSHIFT MANIFEST NE NOT NEQV ", 0
+   $( FOR I = 1 TO W%0 DO
+      $( TEST W%I='*S'
+         THEN $( WORDV%0, WORDV%(N+1) := N, 0
+                 !LOOKUP() := !S
+                 S := S+1
+                 N := 0
+              $)
+         OR   $( N := N+1
+                 WORDV%N := W%I
+              $)
+      $)
+      IF !S=S.WHILE+1 RETURN
+      IF S!(-1)=S.WHILE RETURN
+      W := "NEEDS OR RESULTIS RETURN REM RSHIFT RV REPEAT REPEATWHILE *
+           *REPEATUNTIL SWITCHON STATIC SECTION TO TEST TRUE THEN TABLE *
+           *UNTIL UNLESS VEC VALOF WHILE "
+   $) REPEAT
+$)
+
+// ------------------------------------------------------------ expressions
+
+AND CHECK(S, MES) BE
+$( UNLESS SYMB=S DO SYNERR(MES)
+   NEXTSYMB()
+$)
+
+AND IGNORE(S) BE IF SYMB=S DO NEXTSYMB()
+
+AND RNAME() = VALOF
+$( LET N = DECVAL
+   CHECK(S.NAME, "name expected")
+   RESULTIS N
+$)
+
+AND RBEXP() = VALOF             // an expression without dyadic operators
+$( LET OP, A = SYMB, DECVAL
+   SWITCHON OP INTO
+   $( DEFAULT:       SYNERR("error in expression")
+
+      CASE S.NAME:   NEXTSYMB(); RESULTIS A
+      CASE S.NUMBER: NEXTSYMB(); RESULTIS LIST2(S.NUMBER, A)
+      CASE S.QUERY:
+      CASE S.FALSE:  NEXTSYMB(); RESULTIS ZERO
+      CASE S.TRUE:   NEXTSYMB(); RESULTIS LIST2(S.NUMBER, TRUE)
+      CASE S.STRING: $( LET N = WORDV%0/2
+                        FOR I = N TO 0 BY -1 DO A := LIST1(WORDV!I)
+                        NEXTSYMB()
+                        RESULTIS STRNODE(A)
+                     $)
+      CASE S.LPAREN: NEXTSYMB()
+                     A := REXP(0)
+                     CHECK(S.RPAREN, ") missing")
+                     RESULTIS A
+      CASE S.VALOF:  NEXTSYMB(); RESULTIS LIST2(OP, RCOM())
+      CASE S.VECAP:  OP := S.RV
+      CASE S.RV:
+      CASE S.LV:     NEXTSYMB(); RESULTIS LIST2(OP, REXP(37))
+      CASE S.PLUS:   NEXTSYMB(); RESULTIS REXP(34)
+      CASE S.MINUS:  NEXTSYMB(); RESULTIS LIST2(S.NEG, REXP(34))
+      CASE S.NOT:    NEXTSYMB(); RESULTIS LIST2(OP, REXP(24))
+      CASE S.ABS:    NEXTSYMB(); RESULTIS LIST2(OP, REXP(35))
+      CASE S.TABLE:  NEXTSYMB(); RESULTIS LIST4(OP, 0, 0, REXPLIST())
+   $)
+$)
+
+// A string's characters are in the tree directly after the node. They
+// are the last thing that was made, but not after the next symbol was
+// read, so the node has a pointer to them.
+
+AND STRNODE(A) = LIST4(S.STRING, 0, 0, A)
+
+// The strength of a dyadic operator, or 0.
+
+AND PREC(OP) = VALOF SWITCHON OP INTO
+$( CASE S.VECAP: CASE S.BYTE:                 RESULTIS 40
+   CASE S.MULT: CASE S.DIV: CASE S.REM:       RESULTIS 35
+   CASE S.PLUS: CASE S.MINUS:                 RESULTIS 34
+   CASE S.EQ: CASE S.NE: CASE S.LS:
+   CASE S.GE: CASE S.GR: CASE S.LE:           RESULTIS 30
+   CASE S.LSHIFT: CASE S.RSHIFT:              RESULTIS 25
+   CASE S.LOGAND:                             RESULTIS 23
+   CASE S.LOGOR:                              RESULTIS 22
+   CASE S.EQV: CASE S.NEQV:                   RESULTIS 21
+   CASE S.COND:                               RESULTIS 13
+   DEFAULT:                                   RESULTIS 0
+$)
+
+// Read an expression with operators stronger than N. After a new line,
+// ! and ( begin a new command.
+
+AND REXP(N) = VALOF
+$( LET A = RBEXP()
+   $( LET OP, P = SYMB, PREC(SYMB)
+      LET B = 0
+      IF NLPEND & (OP=S.LPAREN | OP=S.VECAP) RESULTIS A
+      IF OP=S.LPAREN DO
+      $( NEXTSYMB()
+         UNLESS SYMB=S.RPAREN DO B := REXPLIST()
+         CHECK(S.RPAREN, ") missing")
+         A := LIST3(S.FNAP, A, B)
+         LOOP
+      $)
+      IF P<=N RESULTIS A
+      NEXTSYMB()
+      TEST P=30
+      THEN $( LET ALL = 0                       // A < B < C means A<B & B<C
+              $( B := REXP(30)
+                 A := LIST3(OP, A, B)
+                 ALL := ALL=0 -> A, LIST3(S.LOGAND, ALL, A)
+                 A, OP := B, SYMB
+                 UNLESS PREC(OP)=30 BREAK
+                 NEXTSYMB()
+              $) REPEAT
+              A := ALL
+           $)
+      OR TEST OP=S.COND
+      THEN $( B := REXP(0)
+              CHECK(S.COMMA, ", missing")
+              A := LIST4(OP, A, B, REXP(0))
+           $)
+      OR   $( B := REXP(P=25 -> 30, P)
+              A := OP=S.VECAP -> LIST2(S.RV, LIST3(S.PLUS, A, B)),
+                                 LIST3(OP, A, B)
+           $)
+   $) REPEAT
+$)
+
+// A list of expressions: expression, rest
+
+AND REXPLIST() = VALOF
+$( LET L = LIST2(SYMB=S.VEC -> RVEC(), REXP(0), 0)
+   LET T = L
+   WHILE SYMB=S.COMMA DO
+   $( NEXTSYMB()
+      T!1 := LIST2(SYMB=S.VEC -> RVEC(), REXP(0), 0)
+      T := T!1
+   $)
+   RESULTIS L
+$)
+
+AND RVEC() = VALOF
+$( NEXTSYMB()
+   RESULTIS LIST2(S.VEC, REXP(0))
+$)
+
+// ------------------------------------------------- declarations, commands
+
+AND RNAMELIST() = VALOF
+$( LET L = LIST2(RNAME(), 0)
+   LET T = L
+   WHILE SYMB=S.COMMA DO
+   $( NEXTSYMB()
+      T!1 := LIST2(RNAME(), 0)
+      T := T!1
+   $)
+   RESULTIS L
+$)
+
+// LET or AND was read. The result is one of
+//      S.VALDEF, names, expressions
+//      S.FNDEF or S.RTDEF, name, parameters, body
+
+AND RDEF() = VALOF
+$( LET N = RNAMELIST()
+   LET P = 0
+   IF SYMB=S.LPAREN & N!1=0 DO
+   $( LET OP = S.RTDEF
+      NEXTSYMB()
+      UNLESS SYMB=S.RPAREN DO P := RNAMELIST()
+      CHECK(S.RPAREN, ") missing")
+      IF SYMB=S.EQ DO
+      $( NEXTSYMB()
+         RESULTIS LIST4(S.FNDEF, !N, P, REXP(0))
+      $)
+      CHECK(S.BE, "= or BE missing")
+      RESULTIS LIST4(S.RTDEF, !N, P, RCOM())
+   $)
+   CHECK(S.EQ, "= missing")
+   RESULTIS LIST3(S.VALDEF, N, REXPLIST())
+$)
+
+// The definitions after MANIFEST, STATIC or GLOBAL: name, expression, rest
+
+AND RCDEFS() = VALOF
+$( LET L, TAG = 0, 0
+   LET T = @L-2
+   NEXTSYMB()
+   TAG := DECVAL
+   CHECK(S.SECTBRA, "$( missing")
+   UNTIL SYMB=S.SECTKET DO
+   $( LET N, E = RNAME(), 0
+      UNLESS SYMB=S.EQ | SYMB=S.COLON DO SYNERR("= or : missing")
+      NEXTSYMB()
+      E := REXP(0)
+      T!2 := LIST3(N, E, 0)
+      T := T!2
+      WHILE SYMB=S.SEMICOLON DO NEXTSYMB()
+   $)
+   ENDSECT(TAG)
+   RESULTIS L
+$)
+
+// $)TAG ends all blocks up to the one that began with $(TAG.
+
+AND ENDSECT(TAG) BE
+$( UNLESS SYMB=S.SECTKET DO SYNERR("$) missing")
+   IF DECVAL=0 | DECVAL=TAG DO NEXTSYMB()
+$)
+
+AND RSECT() = VALOF
+$( LET TAG, C = DECVAL, 0
+   NEXTSYMB()
+   C := RBLOCK()
+   ENDSECT(TAG)
+   RESULTIS C
+$)
+
+// Declarations and commands up to $). The result is one of
+//      S.LET, definitions (definition, rest), block, line
+//      S.MANIFEST, S.STATIC or S.GLOBAL, definitions, block, line
+//      S.SEQ, command, block, line
+
+AND RBLOCK() = VALOF
+$( LET A = 0
+   LET T = @A-2
+   $( LET OP, C, L = SYMB, 0, SYMLINE
+      SWITCHON OP INTO
+      $( CASE S.SEMICOLON: NEXTSYMB(); LOOP
+         CASE S.SECTKET:
+         CASE S.EOF:       RESULTIS A
+         CASE S.MANIFEST:
+         CASE S.STATIC:
+         CASE S.GLOBAL:    C := RCDEFS()
+                           T!2 := LIST4(OP, C, 0, L)
+                           ENDCASE
+         CASE S.LET:       $( LET D = @C-1
+                              $( NEXTSYMB()
+                                 D!1 := LIST2(RDEF(), 0)
+                                 D := D!1
+                              $) REPEATWHILE SYMB=S.AND
+                              T!2 := LIST4(OP, C, 0, L)
+                              ENDCASE
+                           $)
+         DEFAULT:          C := RCOM()
+                           T!2 := LIST4(S.SEQ, C, 0, L)
+      $)
+      T := T!2
+   $) REPEAT
+$)
+
+AND RCOM() = VALOF
+$( LET C = RBCOM()
+   WHILE SYMB=S.REPEAT | SYMB=S.REPEATWHILE | SYMB=S.REPEATUNTIL DO
+   $( LET OP = SYMB
+      NEXTSYMB()
+      C := LIST3(OP, C, OP=S.REPEAT -> 0, REXP(0))
+   $)
+   RESULTIS C
+$)
+
+AND LABELLED(L) = VALOF         // the command after a label
+$( LET N = SYMLINE
+   IF SYMB=S.SECTKET | SYMB=S.LET RESULTIS L
+   RESULTIS LIST4(S.SEQ, L, LIST4(S.SEQ, RCOM(), 0, N), N)
+$)
+
+AND RBCOM() = VALOF
+$( LET OP, A, B, L = SYMB, 0, 0, SYMLINE
+   SWITCHON OP INTO
+   $( DEFAULT:         SYNERR("error in command")
+
+      CASE S.SECTBRA:  A := RSECT()
+                       RESULTIS A
+      CASE S.NAME: CASE S.NUMBER: CASE S.LPAREN: CASE S.VECAP: CASE S.RV:
+      CASE S.STRING:
+         A := REXPLIST()
+         IF SYMB=S.ASS DO
+         $( NEXTSYMB()
+            B := REXPLIST()
+            OP := 0
+            UNTIL A=0 | B=0 DO
+            $( OP := LIST4(S.SEQ, LIST3(S.ASS, !A, !B), OP, L)
+               A, B := A!1, B!1
+            $)
+            UNLESS A=B DO SYNERR("the two sides of := do not match")
+            IF OP!2=0 RESULTIS OP!1
+            RESULTIS REVERSE(OP)
+         $)
+         UNLESS A!1=0 DO SYNERR(":= missing")
+         A := !A
+         IF SYMB=S.COLON & !A=S.NAME DO
+         $( NEXTSYMB()
+            RESULTIS LABELLED(LIST3(S.COLON, A, 0))
+         $)
+         UNLESS !A=S.FNAP DO SYNERR("error in command")
+         RESULTIS A
+
+      CASE S.IF: CASE S.UNLESS: CASE S.WHILE: CASE S.UNTIL:
+      CASE S.TEST:
+         NEXTSYMB()
+         A := REXP(0)
+         IGNORE(S.DO)
+         B := RCOM()
+         UNLESS OP=S.TEST RESULTIS LIST4(OP, A, B, 0)
+         CHECK(S.OR, "OR missing")
+         RESULTIS LIST4(OP, A, B, RCOM())
+
+      CASE S.FOR:
+      $( LET N, C = 0, 0
+         NEXTSYMB()
+         N := RNAME()
+         CHECK(S.EQ, "= missing")
+         A := REXP(0)
+         CHECK(S.TO, "TO missing")
+         B := REXP(0)
+         IF SYMB=S.BY DO
+         $( NEXTSYMB()
+            C := REXP(0)
+         $)
+         IGNORE(S.DO)
+         C := LIST2(C, RCOM())
+         RESULTIS LIST4(OP, LIST2(N, 0), LIST2(A, B), C)
+      $)
+
+      CASE S.RESULTIS: CASE S.GOTO:
+         NEXTSYMB()
+         RESULTIS LIST2(OP, REXP(0))
+
+      CASE S.BREAK: CASE S.LOOP: CASE S.RETURN: CASE S.FINISH:
+      CASE S.ENDCASE:
+         NEXTSYMB()
+         RESULTIS LIST1(OP)
+
+      CASE S.SWITCHON:
+         NEXTSYMB()
+         A := REXP(0)
+         CHECK(S.INTO, "INTO missing")
+         RESULTIS LIST3(OP, A, RCOM())
+
+      CASE S.CASE:
+         NEXTSYMB()
+         A := REXP(0)
+         CHECK(S.COLON, ": missing")
+         RESULTIS LABELLED(LIST2(OP, A))
+
+      CASE S.DEFAULT:
+         NEXTSYMB()
+         CHECK(S.COLON, ": missing")
+         RESULTIS LABELLED(LIST1(OP))
+   $)
+$)
+
+AND REVERSE(L) = VALOF          // a list of S.SEQ nodes
+$( LET R = 0
+   UNTIL L=0 DO
+   $( LET N = L!2
+      L!2 := R
+      R := L
+      L := N
+   $)
+   RESULTIS R
+$)
+
+GET "BCPLB"

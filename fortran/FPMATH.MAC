@@ -1,0 +1,1102 @@
+	.SBTTL	FLOATING POINT
+;
+; Real numbers in DEC's format, in two words: sign, 8 bits of exponent plus
+; 200, and 24 bits of fraction of which the first, always 1, is left out.
+;
+; FPINIT chooses for the four operations: the FP11 processor, the FIS
+; instructions of the 11/03, or subroutines that run on every PDP-11. All
+; round in the same way and give the same results.
+;
+; FPADD FPSUB FPMUL FPDIV	A and then B are pushed, each the low word
+;				first. The result replaces both.
+; FPCMP				the same operands; they are removed and
+;				R0 and the condition codes are A-B
+; The others have the operand and the result in R0 (high) and R1 (low):
+; FPSQRT FPSIN FPCOS FPATAN FPEXPO FPLOG
+; FPATN2			Y is pushed, X is in R0, R1
+; FPFLT				whole number in R0 -> real
+; FPFIX				real -> whole number in R0, without fraction
+; FPSCAL FPDIGS			real -> decimal digits
+; FPRZER FPRDIG FPREND		decimal digits -> real
+;
+; They change R0 to R4. Errors go to FAIL with the address of a message in
+; R1. FAIL is in the program that this file is a part of.
+
+.MACRO	PUSHR			; push R0, R1
+	MOV	R1,-(SP)
+	MOV	R0,-(SP)
+.ENDM
+.MACRO	POPR
+	MOV	(SP)+,R0
+	MOV	(SP)+,R1
+.ENDM
+.MACRO	LOAD	X		; push a real number
+	MOV	X+2,-(SP)
+	MOV	X,-(SP)
+.ENDM
+.MACRO	STORE	X
+	MOV	(SP)+,X
+	MOV	(SP)+,X+2
+.ENDM
+
+FPINIT:	CLR	FPBAD
+	.TRPSET	#FPAREA,#FPT10
+	SETF				; is there an FP11?
+	TST	FPBAD
+	BNE	1$
+	MOV	#FPADD1,R0
+	BR	3$
+1$:	CLR	FPBAD
+	.TRPSET	#FPAREA,#FPT10
+	MOV	SP,R1
+	CLR	-(SP)
+	CLR	-(SP)
+	CLR	-(SP)
+	CLR	-(SP)
+	FADD	SP			; are there FIS instructions?
+	MOV	R1,SP
+	TST	FPBAD
+	BNE	4$
+	MOV	#FPFIST,@#244		; they trap here at an error
+	MOV	#340,@#246
+	MOV	#FPADD2,R0
+3$:	MOV	R0,FPVADD		; in both sets each routine takes 12 words
+	ADD	#30,R0
+	MOV	R0,FPVSUB
+	ADD	#30,R0
+	MOV	R0,FPVMUL
+	ADD	#30,R0
+	MOV	R0,FPVDIV
+4$:	.TRPSET	#FPAREA,#0
+	RTS	PC
+
+FPT10:	INC	FPBAD
+	RTI
+
+FPADD:	JMP	@FPVADD
+FPSUB:	JMP	@FPVSUB
+FPMUL:	JMP	@FPVMUL
+FPDIV:	JMP	@FPVDIV
+
+; After an operation: remove B.
+
+FPRET:	MOV	(SP),4(SP)
+	CMP	(SP)+,(SP)+
+	RTS	PC
+
+; With the FP11
+
+.MACRO	OP11	OP
+	LDF	6(SP),R0
+	OP	2(SP),R0
+	STF	R0,6(SP)
+	CFCC
+	BVS	FPOVER
+	JMP	FPRET
+	NOP
+	NOP
+.ENDM
+
+FPADD1:	OP11	ADDF
+	OP11	SUBF
+	OP11	MULF
+	TST	2(SP)
+	BEQ	FPDIV0
+	OP11	DIVF
+
+FPOVER:	MOV	#FPMOVR,R1
+	JMP	FAIL
+FPDIV0:	MOV	#FPMDIV,R1
+	JMP	FAIL
+
+; With FIS
+
+.MACRO	OPFIS	OP
+	MOV	SP,R0
+	TST	(R0)+
+	OP	R0
+	JMP	FPRET
+	.REPT	7
+	NOP
+	.ENDR
+.ENDM
+
+FPADD2:	OPFIS	FADD
+	OPFIS	FSUB
+	OPFIS	FMUL
+	OPFIS	FDIV
+
+FPFIST:	BIT	#1,2(SP)		; the PS tells what happened
+	BNE	FPDIV0
+	BIT	#10,2(SP)
+	BEQ	FPOVER
+	CLR	12(SP)			; too small: the result is 0
+	CLR	14(SP)
+	RTI
+
+; Without either. Addition: R0, R1 is the number with the larger absolute
+; value and R2, R3 the other one, both shifted to the left end.
+
+FPSUB3:	TST	2(SP)
+	BEQ	FPADD3
+	ADD	#100000,2(SP)
+FPADD3:	MOV	6(SP),R0
+	MOV	10(SP),R1
+	MOV	2(SP),R2
+	MOV	4(SP),R3
+	MOV	R0,FPDIFF		; negative: subtract
+	TST	R2
+	BPL	10$
+	ADD	#100000,FPDIFF
+10$:	MOV	R0,R4
+	BIC	#100000,R4
+	MOV	R2,FPEXP
+	BIC	#100000,FPEXP
+	CMP	R4,FPEXP
+	BHI	2$
+	BLO	1$
+	CMP	R1,R3
+	BHIS	2$
+1$:	MOV	R0,R4			; exchange them
+	MOV	R2,R0
+	MOV	R4,R2
+	MOV	R1,R4
+	MOV	R3,R1
+	MOV	R4,R3
+2$:	BIT	#77600,R2
+	BNE	3$
+	JMP	FPDONE			; the smaller one is 0
+3$:	MOV	R0,FPSIGN
+	JSR	PC,FPEXPS		; R4 = the difference of the exponents
+	CMP	R4,#26.
+	BLO	4$
+	MOV	FPLARG,R0		; no influence: the larger one
+	MOV	FPLARG+2,R1
+	JMP	FPDONE
+4$:	CLR	FPLOST
+	CMP	R4,#16.
+	BLO	6$
+	MOV	R3,FPLOST
+	MOV	R2,R3
+	CLR	R2
+	SUB	#16.,R4
+	BR	6$
+5$:	CLC
+	ROR	R2
+	ROR	R3
+	BCC	51$
+	INC	FPLOST
+51$:	DEC	R4
+6$:	TST	R4
+	BNE	5$
+	TST	FPDIFF
+	BMI	7$
+	ADD	R3,R1			; here R4 is 0
+	ADC	R0
+	ADC	R4
+	ADD	R2,R0
+	ADC	R4
+	BEQ	FPFIN
+	SEC
+	ROR	R0
+	ROR	R1
+	INC	FPEXP
+	BR	FPFIN
+7$:	TST	FPLOST			; what was shifted out counts here
+	BEQ	71$
+	SUB	#1,R1
+	SBC	R0
+71$:	SUB	R3,R1
+	SBC	R0
+	SUB	R2,R0
+	BNE	8$
+	TST	R1
+	BEQ	FPDONE			; R0, R1 = 0
+8$:	TST	R0
+	BMI	FPFIN
+9$:	DEC	FPEXP
+	ASL	R1
+	ROL	R0
+	BPL	9$
+
+FPFIN:	JSR	PC,FPPACK
+FPDONE:	MOV	R0,6(SP)
+	MOV	R1,10(SP)
+	JMP	FPRET
+
+; Make the number of the fraction R0, R1, FPEXP and the sign of FPSIGN.
+
+FPPACK:	ADD	#200,R1			; round
+	ADC	R0
+	BCC	1$
+	ROR	R0
+	INC	FPEXP
+1$:	MOV	FPEXP,R2
+	BGT	2$
+	CLR	R0			; too small
+	CLR	R1
+	RTS	PC
+2$:	CMP	R2,#377
+	BLE	3$
+	JMP	FPOVER
+3$:	CLRB	R1
+	BISB	R0,R1
+	SWAB	R1
+	CLRB	R0
+	SWAB	R0
+	BIC	#200,R0
+	SWAB	R2
+	CLC
+	ROR	R2
+	BIS	R2,R0
+	TST	FPSIGN
+	BPL	4$
+	BIS	#100000,R0
+4$:	RTS	PC
+
+; Take R0, R1 and R2, R3 apart for the addition.
+
+FPEXPS:	MOV	R0,FPLARG
+	MOV	R1,FPLARG+2
+	JSR	PC,FPAPAR
+	MOV	R4,FPEXP
+	MOV	R0,-(SP)
+	MOV	R1,-(SP)
+	MOV	R2,R0
+	MOV	R3,R1
+	JSR	PC,FPAPAR
+	MOV	R0,R2
+	MOV	R1,R3
+	MOV	(SP)+,R1
+	MOV	(SP)+,R0
+	SUB	FPEXP,R4
+	NEG	R4
+	RTS	PC
+
+; R0, R1 -> exponent in R4, fraction at the left end of R0, R1.
+
+FPAPAR:	MOV	R0,R4
+	ASL	R4
+	CLRB	R4
+	SWAB	R4
+	BIS	#200,R0
+	SWAB	R0
+	SWAB	R1
+	CLRB	R0
+	BISB	R1,R0
+	CLRB	R1
+	RTS	PC
+
+; Multiplication: R0, R1, R2 collect the product; the multiplier goes out
+; at the right end of R2, and then of R3.
+
+FPMUL3:	JSR	PC,FPSGNS
+	BIT	#77600,6(SP)
+	BEQ	FPZERO
+	BIT	#77600,2(SP)
+	BEQ	FPZERO
+	JSR	PC,FPSUMX
+	SUB	#200,FPEXP
+	BIC	#177600,6(SP)
+	BIS	#200,6(SP)
+	MOV	2(SP),R3
+	BIC	#177600,R3
+	BIS	#200,R3
+	MOV	4(SP),R2
+	CLR	R0
+	CLR	R1
+	MOV	#16.,R4
+	BR	2$
+1$:	ADD	10(SP),R1
+	ADC	R0
+	ADD	6(SP),R0
+	CLC
+	ROR	R0
+	ROR	R1
+	ROR	R2
+	DEC	R4
+	BEQ	3$
+2$:	BIT	#1,R2
+	BNE	1$
+	ASR	R0			; never negative
+	ROR	R1
+	ROR	R2
+	DEC	R4
+	BNE	2$
+3$:	MOV	#8.,R4
+4$:	ASR	R3
+	BCC	5$
+	ADD	10(SP),R1
+	ADC	R0
+	ADD	6(SP),R0
+5$:	CLC
+	ROR	R0
+	ROR	R1
+	ROR	R2
+	DEC	R4
+	BNE	4$
+	SWAB	R0			; to the left end
+	SWAB	R1
+	BISB	R1,R0
+	CLRB	R1
+	SWAB	R2
+	BISB	R2,R1
+	TST	R0
+	BMI	6$
+	ASL	R1
+	ROL	R0
+	DEC	FPEXP
+6$:	JMP	FPFIN
+
+FPZERO:	CLR	R0
+	CLR	R1
+	JMP	FPDONE
+
+; FPSIGN = the sign of the product or quotient
+
+FPSGNS:	MOV	10(SP),FPSIGN
+	TST	4(SP)
+	BPL	1$
+	ADD	#100000,FPSIGN
+1$:	RTS	PC
+
+; FPEXP = exponent of A + exponent of B
+
+FPSUMX:	MOV	10(SP),R0		; A
+	JSR	PC,FPAPAR
+	MOV	R4,FPEXP
+	MOV	4(SP),R0		; B
+	JSR	PC,FPAPAR
+	ADD	R4,FPEXP
+	RTS	PC
+
+; Division
+
+FPDIV3:	BIT	#77600,2(SP)
+	BNE	1$
+	JMP	FPDIV0
+1$:	JSR	PC,FPSGNS
+	BIT	#77600,6(SP)
+	BEQ	FPZERO
+	JSR	PC,FPSUMX
+	SUB	R4,FPEXP		; exponent of A - exponent of B
+	SUB	R4,FPEXP
+	ADD	#201,FPEXP
+	MOV	6(SP),R0
+	MOV	10(SP),R1
+	MOV	2(SP),R2
+	MOV	4(SP),R3
+	BIC	#177600,R0
+	BIS	#200,R0
+	BIC	#177600,R2
+	BIS	#200,R2
+	MOV	#1,FPLOST		; the quotient. Its first 1 comes out
+	CLR	FPDIFF			; after 32 steps
+2$:	CMP	R0,R2
+	BHI	3$
+	BLO	4$
+	CMP	R1,R3
+	BLO	4$
+3$:	SUB	R3,R1
+	SBC	R0
+	SUB	R2,R0
+	SEC
+	BR	5$
+4$:	CLC
+5$:	ROL	FPLOST
+	ROL	FPDIFF
+	ROL	R4			; keeps the carry
+	ASL	R1
+	ROL	R0
+	ROR	R4
+	BCC	2$
+	MOV	FPDIFF,R0
+	MOV	FPLOST,R1
+	TST	R0
+	BMI	6$
+	ASL	R1
+	ROL	R0
+	DEC	FPEXP
+6$:	JMP	FPFIN
+
+; Comparison
+
+FPCMP:	MOV	(SP)+,FPLOST
+	MOV	(SP)+,R2
+	MOV	(SP)+,R3
+	MOV	(SP)+,R0
+	MOV	(SP)+,R1
+	TST	R0
+	BMI	2$
+	CMP	R0,R2			; A is not negative
+	BGT	8$			; also if B is negative
+	BLT	9$
+	CMP	R1,R3
+	BHI	8$
+	BLO	9$
+	BR	7$
+2$:	TST	R2
+	BPL	9$
+	CMP	R0,R2			; both are negative
+	BHI	9$
+	BLO	8$
+	CMP	R1,R3
+	BHI	9$
+	BLO	8$
+7$:	CLR	R0
+	BR	10$
+8$:	MOV	#1,R0
+	BR	10$
+9$:	MOV	#-1,R0
+10$:	MOV	FPLOST,-(SP)
+	TST	R0
+	RTS	PC
+
+; Whole numbers
+
+FPFLT:	CLR	R1
+	MOV	R0,FPSIGN
+	BEQ	3$
+	BPL	1$
+	NEG	R0
+1$:	MOV	#220,FPEXP		; 16 bits
+	TST	R0
+	BMI	2$
+11$:	DEC	FPEXP
+	ASL	R0
+	BPL	11$
+2$:	JMP	FPPACK
+3$:	RTS	PC
+
+FPFIX:	MOV	R0,FPSIGN
+	JSR	PC,FPAPAR
+	SUB	#220,R4			; 16 bits
+	BGT	4$
+	CMP	R4,#-16.
+	BLE	3$
+	BR	2$
+1$:	CLC
+	ROR	R0
+	INC	R4
+2$:	TST	R4
+	BNE	1$
+	TST	FPSIGN
+	BMI	5$
+	TST	R0
+	BMI	4$
+	RTS	PC
+3$:	CLR	R0
+	RTS	PC
+4$:	MOV	#FPMFIX,R1
+	JMP	FAIL
+5$:	NEG	R0
+	BEQ	6$
+	BPL	4$			; less than -32768
+6$:	RTS	PC
+
+	.SBTTL	FUNCTIONS
+
+; Push the value of the polynomial at R4 for the argument in FPZ.
+
+FPPOLY:	MOV	(SP)+,FPPRET
+	MOV	(R4)+,FPPCNT
+	MOV	2(R4),-(SP)
+	MOV	(R4),-(SP)
+	MOV	R4,FPPTR
+1$:	LOAD	FPZ
+	JSR	PC,FPMUL
+	ADD	#4,FPPTR
+	MOV	FPPTR,R4
+	MOV	2(R4),-(SP)
+	MOV	(R4),-(SP)
+	JSR	PC,FPADD
+	DEC	FPPCNT
+	BNE	1$
+	JMP	@FPPRET
+
+; FPX := FPX + FPN * (constant after the call)
+
+FPREDU:	MOV	(SP)+,R4
+	MOV	(R4)+,R0
+	MOV	R4,-(SP)
+	LOAD	FPN
+	MOV	2(R0),-(SP)
+	MOV	(R0),-(SP)
+	JSR	PC,FPMUL
+	LOAD	FPX
+	JSR	PC,FPADD
+	STORE	FPX
+	RTS	PC
+
+; R0 = the whole number nearest to FPX * (constant at R4), and FPN the same
+
+FPNEAR:	LOAD	FPX
+	MOV	2(R4),-(SP)
+	MOV	(R4),-(SP)
+	JSR	PC,FPMUL
+	LOAD	FHALF
+	TST	4(SP)
+	BPL	1$
+	BIS	#100000,(SP)
+1$:	JSR	PC,FPADD
+	POPR
+	JSR	PC,FPFIX
+	MOV	R0,-(SP)
+	JSR	PC,FPFLT
+	MOV	R0,FPN
+	MOV	R1,FPN+2
+	MOV	(SP)+,R0
+	RTS	PC
+
+; Sine and cosine: FPQ is the quadrant
+
+FPCOS:	MOV	#1,FPQ
+	BR	FPSC
+FPSIN:	CLR	FPQ
+FPSC:	MOV	R0,FPX
+	MOV	R1,FPX+2
+	MOV	#F2DPI,R4
+	JSR	PC,FPNEAR
+	ADD	R0,FPQ
+	JSR	PC,FPREDU
+	.WORD	FPC1
+	JSR	PC,FPREDU
+	.WORD	FPC2
+	JSR	PC,FPREDU
+	.WORD	FPC3
+	LOAD	FPX
+	LOAD	FPX
+	JSR	PC,FPMUL
+	STORE	FPZ
+	BIT	#1,FPQ
+	BNE	1$
+	MOV	#SINTAB,R4		; X + X*Z*P(Z)
+	JSR	PC,FPPOLY
+	LOAD	FPZ
+	JSR	PC,FPMUL
+	LOAD	FPX
+	JSR	PC,FPMUL
+	LOAD	FPX
+	BR	2$
+1$:	MOV	#COSTAB,R4		; 1 - Z/2 + Z*Z*P(Z)
+	JSR	PC,FPPOLY
+	LOAD	FPZ
+	JSR	PC,FPMUL
+	LOAD	FNHALF
+	JSR	PC,FPADD
+	LOAD	FPZ
+	JSR	PC,FPMUL
+	LOAD	FONE
+2$:	JSR	PC,FPADD
+	POPR
+	BIT	#2,FPQ
+	BEQ	3$
+	JSR	PC,FPNEG
+3$:	RTS	PC
+
+FPNEG:	TST	R0
+	BEQ	1$
+	ADD	#100000,R0
+1$:	RTS	PC
+
+; Arc tangent
+
+FPATAN:	MOV	R0,-(SP)		; the sign
+	BIC	#100000,R0
+	MOV	R0,FPX
+	MOV	R1,FPX+2
+	CLR	FPN			; to be added
+	CLR	FPN+2
+	PUSHR
+	LOAD	FT3P8
+	JSR	PC,FPCMP
+	BLE	1$
+	LOAD	FPIO2			; above TAN(3*PI/8): PI/2-ATAN(1/X)
+	STORE	FPN
+	LOAD	FONE
+	LOAD	FPX
+	JSR	PC,FPDIV
+	ADD	#100000,(SP)
+	STORE	FPX
+	BR	2$
+1$:	LOAD	FPX
+	LOAD	FTP8
+	JSR	PC,FPCMP
+	BLE	2$
+	LOAD	FPIO4			; PI/4+ATAN((X-1)/(X+1))
+	STORE	FPN
+	LOAD	FPX
+	LOAD	FONE
+	JSR	PC,FPSUB
+	LOAD	FPX
+	LOAD	FONE
+	JSR	PC,FPADD
+	JSR	PC,FPDIV
+	STORE	FPX
+2$:	LOAD	FPX
+	LOAD	FPX
+	JSR	PC,FPMUL
+	STORE	FPZ
+	MOV	#ATNTAB,R4
+	JSR	PC,FPPOLY
+	LOAD	FPZ
+	JSR	PC,FPMUL
+	LOAD	FPX
+	JSR	PC,FPMUL
+	LOAD	FPX
+	JSR	PC,FPADD
+	LOAD	FPN
+	JSR	PC,FPADD
+	POPR
+	TST	(SP)+
+	BPL	3$
+	JSR	PC,FPNEG
+3$:	RTS	PC
+
+; FPATN2: the angle of the point X, Y. On the stack: return address, Y.
+
+FPATN2:	MOV	(SP)+,R4
+	MOV	(SP)+,R2
+	MOV	(SP)+,R3
+	MOV	R4,-(SP)
+	MOV	R2,-(SP)		; signs of Y and X
+	MOV	R0,-(SP)
+	BEQ	2$
+	MOV	R3,-(SP)
+	MOV	R2,-(SP)
+	PUSHR
+	JSR	PC,FPDIV
+	POPR
+	JSR	PC,FPATAN
+	TST	(SP)+
+	BPL	1$
+	PUSHR				; X is negative: add or subtract PI
+	LOAD	FPI
+	TST	10(SP)
+	BPL	11$
+	ADD	#100000,(SP)
+11$:	JSR	PC,FPADD
+	POPR
+1$:	TST	(SP)+
+	RTS	PC
+2$:	TST	(SP)+
+	CLR	R1
+	TST	R2
+	BEQ	1$
+	MOV	FPIO2,R0
+	MOV	FPIO2+2,R1
+	TST	(SP)+
+	BPL	3$
+	ADD	#100000,R0
+3$:	RTS	PC
+
+; Exponential function: 2**N * P(X-N*LN(2))
+
+FPEXPO:	MOV	R0,FPX
+	MOV	R1,FPX+2
+	BIC	#100000,R0
+	CMP	R0,#41661		; 88.5
+	BLO	2$
+	TST	FPX
+	BMI	1$
+	JMP	FPOVER
+1$:	CLR	R0
+	CLR	R1
+	RTS	PC
+2$:	MOV	#F1DLN2,R4
+	JSR	PC,FPNEAR
+	MOV	R0,-(SP)
+	JSR	PC,FPREDU
+	.WORD	FLC1
+	JSR	PC,FPREDU
+	.WORD	FLC2
+	LOAD	FPX
+	STORE	FPZ
+	MOV	#EXPTAB,R4
+	JSR	PC,FPPOLY
+	POPR
+	MOV	(SP)+,R2
+	MOV	R0,FPSIGN
+	JSR	PC,FPAPAR
+	ADD	R2,R4
+	MOV	R4,FPEXP
+	JMP	FPPACK
+
+; Natural logarithm
+
+FPLOG:	TST	R0
+	BGT	1$
+	MOV	#FPMLOG,R1
+	JMP	FAIL
+1$:	MOV	R0,R2
+	BIC	#77600,R0
+	BIS	#40000,R0		; 1/2 to 1
+	MOV	R0,FPX
+	MOV	R1,FPX+2
+	ASL	R2
+	CLRB	R2
+	SWAB	R2
+	SUB	#200,R2
+	MOV	R2,FPQ
+	PUSHR
+	LOAD	FSQH
+	JSR	PC,FPCMP
+	BGE	2$
+	ADD	#200,FPX		; now from SQRT(1/2) to SQRT(2)
+	DEC	FPQ
+2$:	LOAD	FPX
+	LOAD	FONE
+	JSR	PC,FPSUB
+	STORE	FPX
+	LOAD	FPX
+	STORE	FPZ
+	MOV	#LOGTAB,R4		; X - X*X/2 + X*X*X*P(X)
+	JSR	PC,FPPOLY
+	LOAD	FPX
+	JSR	PC,FPMUL
+	LOAD	FNHALF
+	JSR	PC,FPADD
+	LOAD	FPX
+	JSR	PC,FPMUL
+	LOAD	FPX
+	JSR	PC,FPMUL
+	MOV	FPQ,R0
+	JSR	PC,FPFLT
+	JSR	PC,FPNEG
+	MOV	R0,FPN
+	MOV	R1,FPN+2
+	JSR	PC,FPREDU
+	.WORD	FLC2
+	LOAD	FPX
+	JSR	PC,FPADD
+	STORE	FPX
+	JSR	PC,FPREDU
+	.WORD	FLC1
+	MOV	FPX,R0
+	MOV	FPX+2,R1
+	RTS	PC
+
+; Square root: Newton's method, from half the exponent
+
+FPSQRT:	TST	R0
+	BEQ	3$
+	BPL	1$
+	MOV	#FPMSQR,R1
+	JMP	FAIL
+1$:	MOV	R0,FPX
+	MOV	R1,FPX+2
+	ASR	R0
+	ADD	#20000,R0
+	MOV	R0,FPN
+	CLR	FPN+2
+	MOV	#4,FPQ
+2$:	LOAD	FPX
+	LOAD	FPN
+	JSR	PC,FPDIV
+	LOAD	FPN
+	JSR	PC,FPADD
+	SUB	#200,(SP)		; half of it
+	STORE	FPN
+	DEC	FPQ
+	BNE	2$
+	MOV	FPN,R0
+	MOV	FPN+2,R1
+	RTS	PC
+3$:	CLR	R1
+	RTS	PC
+
+	.SBTTL	DECIMAL DIGITS
+
+; FPW is a number of 64 bits, the most significant word first.
+
+FPSHL:	ASL	FPW+6
+	ROL	FPW+4
+	ROL	FPW+2
+	ROL	FPW
+	RTS	PC
+
+; FPW := FPW * 10. What does not fit goes to R0.
+
+FPM10:	MOV	FPW,-(SP)
+	MOV	FPW+2,-(SP)
+	MOV	FPW+4,-(SP)
+	MOV	FPW+6,-(SP)
+	CLR	R0
+	JSR	PC,FPSHL
+	ROL	R0
+	JSR	PC,FPSHL
+	ROL	R0
+	ADD	(SP)+,FPW+6		; 5 times
+	ADC	FPW+4
+	ADC	FPW+2
+	ADC	FPW
+	ADC	R0
+	ADD	(SP)+,FPW+4
+	ADC	FPW+2
+	ADC	FPW
+	ADC	R0
+	ADD	(SP)+,FPW+2
+	ADC	FPW
+	ADC	R0
+	ADD	(SP)+,FPW
+	ADC	R0
+	JSR	PC,FPSHL
+	ROL	R0
+	RTS	PC
+
+; FPW := FPW / 10
+
+FPD10:	CLR	R0
+	MOV	#64.,R1
+1$:	JSR	PC,FPSHL
+	ROL	R0
+	CMP	R0,#10.
+	BLO	2$
+	SUB	#10.,R0
+	INC	FPW+6
+2$:	DEC	R1
+	BNE	1$
+	RTS	PC
+
+; Shift FPW to its left end, and correct FPEXP.
+
+FPNORM:	TST	FPW
+	BMI	1$
+	JSR	PC,FPSHL
+	DEC	FPEXP
+	BR	FPNORM
+1$:	RTS	PC
+
+; Shift FPW R2 places to the right.
+
+FPSHR:	TST	R2
+	BEQ	2$
+1$:	CLC
+	ROR	FPW
+	ROR	FPW+2
+	ROR	FPW+4
+	ROR	FPW+6
+	INC	FPEXP
+	DEC	R2
+	BNE	1$
+2$:	RTS	PC
+
+; FPSCAL: prepare the absolute value of R0, R1, which is not 0, for FPDIGS.
+; The result R0 is the exponent E: the number is 0.ddd * 10**E, and the
+; first digit is not 0.
+
+FPSCAL:	JSR	PC,FPAPAR
+	MOV	R0,FPW
+	MOV	R1,FPW+2
+	CLR	FPW+4
+	CLR	FPW+6
+	SUB	#200,R4
+	MOV	R4,FPEXP
+	CLR	R3
+1$:	TST	FPEXP			; 1 or more: divide by 10
+	BLE	2$
+	JSR	PC,FPD10
+	JSR	PC,FPNORM
+	INC	R3
+	BR	1$
+2$:	CMP	FPEXP,#-4		; less than 1/16: multiply
+	BGT	3$
+	MOV	#4,R2
+	JSR	PC,FPSHR
+	JSR	PC,FPM10
+	JSR	PC,FPNORM
+	DEC	R3
+	BR	2$
+3$:	MOV	FPEXP,R2
+	NEG	R2
+	JSR	PC,FPSHR
+	CMP	FPW,#14631		; is it 1/10 or more?
+	BHI	5$
+	BLO	4$
+	CMP	FPW+2,#114631
+	BHIS	5$
+4$:	JSR	PC,FPM10
+	DEC	R3
+5$:	ADD	#400,FPW+6		; make up for what was cut off, so that
+	ADC	FPW+4			; an exact half is rounded up
+	ADC	FPW+2
+	ADC	FPW
+	MOV	R3,R0
+	RTS	PC
+
+; FPDIGS: write R3 digits, as ASCII, to R2. The last one is rounded. If that
+; gives a digit more, R0 is 1 and not 0, and the digits are 1000...
+; There must be room for one digit even if R3 is 0 or less.
+
+FPDIGS:	MOV	R3,R4
+	BGT	1$
+	CLR	R0
+	TST	R3
+	BMI	5$
+	JSR	PC,FPM10
+	CMP	R0,#5
+	BLO	41$
+	MOVB	#'1,(R2)
+	MOV	#1,R0
+	RTS	PC
+1$:	JSR	PC,FPM10
+	ADD	#'0,R0
+	MOVB	R0,(R2)+
+	DEC	R4
+	BNE	1$
+	JSR	PC,FPM10
+	CMP	R0,#5
+	BLO	41$
+2$:	CMPB	-(R2),#'9
+	BNE	4$
+	MOVB	#'0,(R2)
+	DEC	R3
+	BNE	2$
+	MOVB	#'1,(R2)
+	MOV	#1,R0
+	RTS	PC
+4$:	INCB	(R2)
+41$:	CLR	R0
+5$:	RTS	PC
+
+; Reading: FPRZER, then FPRDIG with each digit in R0, then FPREND with the
+; exponent, a power of 10, in R0. The result of FPREND is not negative.
+
+FPRZER:	CLR	FPW
+	CLR	FPW+2
+	CLR	FPW+4
+	CLR	FPW+6
+	CLR	FPN
+	RTS	PC
+
+FPRDIG:	CMP	FPW,#14000		; is there room for one more?
+	BHIS	1$
+	MOV	R0,-(SP)
+	JSR	PC,FPM10
+	ADD	(SP)+,FPW+6
+	ADC	FPW+4
+	ADC	FPW+2
+	ADC	FPW
+	RTS	PC
+1$:	INC	FPN
+	RTS	PC
+
+FPREND:	MOV	R0,R3
+	ADD	FPN,R3
+	MOV	FPW,R0
+	BIS	FPW+2,R0
+	BIS	FPW+4,R0
+	BIS	FPW+6,R0
+	BEQ	5$
+	CLR	FPSIGN
+	MOV	#64.,FPEXP
+	JSR	PC,FPNORM
+	CMP	R3,#-60.
+	BLT	4$
+	CMP	R3,#60.
+	BLE	2$
+	JMP	FPOVER
+1$:	MOV	#4,R2
+	JSR	PC,FPSHR
+	JSR	PC,FPM10
+	JSR	PC,FPNORM
+	DEC	R3
+2$:	TST	R3
+	BGT	1$
+	BEQ	3$
+	JSR	PC,FPD10
+	JSR	PC,FPNORM
+	INC	R3
+	BR	2$
+3$:	ADD	#200,FPEXP
+	MOV	FPW,R0
+	MOV	FPW+2,R1
+	JMP	FPPACK
+4$:	CLR	R0
+5$:	CLR	R1
+	RTS	PC
+
+	.SBTTL	CONSTANTS AND VARIABLES
+
+FHALF:	.WORD	40000,0		; 0.5
+FONE:	.WORD	40200,0		; 1.0
+FTWO:	.WORD	40400,0		; 2.0
+F2DPI:	.WORD	40042,174603		; 2/PI
+FPI:	.WORD	40511,7733		; PI
+FPIO2:	.WORD	40311,7733		; PI/2
+FPIO4:	.WORD	40111,7733		; PI/4
+; PI/2 in three parts. The first two are so short that a product with a
+; small whole number is exact.
+FPC1:	.WORD	140311,0		; -1.5703125
+FPC2:	.WORD	135375,120000		; -0.0004837512969970703
+FPC3:	.WORD	132242,20551		; -7.549789948768648e-08
+SINTAB:	.WORD	2.
+	.WORD	135114,120771		; -0.00019515295891
+	.WORD	36410,101636		; 0.0083321608736
+	.WORD	137452,125243		; -0.16666654611
+COSTAB:	.WORD	2.
+	.WORD	34314,172716		; 2.443315711809948e-05
+	.WORD	135666,3032		; -0.001388731625493765
+	.WORD	37052,125245		; 0.04166664568298827
+FT3P8:	.WORD	40432,101172		; TAN(3*PI/8)
+FTP8:	.WORD	37724,11715		; TAN(PI/8)
+ATNTAB:	.WORD	3.
+	.WORD	37244,170321		; 0.0805374449538
+	.WORD	137416,15605		; -0.138776856032
+	.WORD	37514,111137		; 0.199777106478
+	.WORD	137652,125052		; -0.333329491539
+F1DLN2:	.WORD	40270,125073		; 1/LN(2)
+; -LN(2) in two parts
+FLC1:	.WORD	140061,100000		; -0.693359375
+FLC2:	.WORD	35136,100203		; 0.00021219444005469057
+EXPTAB:	.WORD	7.
+	.WORD	35120,64547		; 0.000198756915
+	.WORD	35667,41716		; 0.0013981999507
+	.WORD	36410,104410		; 0.0083334519073
+	.WORD	37052,124701		; 0.041665795894
+	.WORD	37452,125252		; 0.16666665459
+	.WORD	40000,0		; 0.50000001201
+	.WORD	40200,0		; 1.0
+	.WORD	40200,0		; 1.0
+FSQH:	.WORD	40065,2363		; SQRT(1/2)
+LOGTAB:	.WORD	8.
+	.WORD	37220,20673		; 0.070376836292
+	.WORD	137353,150670		; -0.1151461031
+	.WORD	37357,22432		; 0.1167699874
+	.WORD	137376,56517		; -0.12420140846
+	.WORD	37421,164677		; 0.14249322787
+	.WORD	137452,127120		; -0.16668057665
+	.WORD	37514,147254		; 0.20000714765
+	.WORD	137577,177774		; -0.24999993993
+	.WORD	37652,125252		; 0.33333331174
+FNHALF:	.WORD	140000,0		; -0.5
+
+FPVADD:	.WORD	FPADD3
+FPVSUB:	.WORD	FPSUB3
+FPVMUL:	.WORD	FPMUL3
+FPVDIV:	.WORD	FPDIV3
+
+FPBAD:	.WORD	0
+FPSIGN:	.WORD	0
+FPEXP:	.WORD	0
+FPDIFF:	.WORD	0
+FPLOST:	.WORD	0
+FPQ:	.WORD	0
+FPPRET:	.WORD	0
+FPPCNT:	.WORD	0
+FPPTR:	.WORD	0
+FPAREA:	.BLKW	2
+FPLARG:	.BLKW	2
+FPX:	.BLKW	2
+FPN:	.BLKW	2
+FPZ:	.BLKW	2
+FPW:	.BLKW	4
+
+	.NLIST	BEX
+FPMOVR:	.ASCIZ	/Real number too large/
+FPMDIV:	.ASCIZ	/Division by zero/
+FPMFIX:	.ASCIZ	/Real number too large for an integer/
+FPMSQR:	.ASCIZ	/Square root of a negative number/
+FPMLOG:	.ASCIZ	/Logarithm of a number that is not positive/
+	.LIST	BEX
+	.EVEN

@@ -1,0 +1,33 @@
+C     WAVE: SIN(R)/R AS A SURFACE, WITHOUT ITS HIDDEN LINES, ON THE 4010
+      DIMENSION HI(170),ALO(170)
+      CALL INITT(30)
+      CALL TWINDO(60,960,80,700)
+      CALL DWINDO(-15.,15.,-1.1,2.2)
+      DO 10 I=1,170
+      HI(I)=-100.
+10    ALO(I)=100.
+      DO 40 K=1,41
+      Y=-10.+(K-1)*.5
+      LOGIC=0
+      DO 30 I=1,121
+      X=-10.+(I-1)/6.
+      R=SQRT(X*X+Y*Y)
+      Z=1.
+      IF(R.GT..01) Z=SIN(R)/R
+      YP=Z*1.4+Y*.07
+      XP=X+Y/3.
+      J=(XP+14.)*6.+1.5
+      IF(YP.GT.HI(J).OR.YP.LT.ALO(J)) GO TO 20
+      LOGIC=0
+      GO TO 30
+20    IF(LOGIC.EQ.0) CALL MOVEA(XP,YP)
+      IF(LOGIC.NE.0) CALL DRAWA(XP,YP)
+      LOGIC=1
+      IF(YP.GT.HI(J)) HI(J)=YP
+      IF(YP.LT.ALO(J)) ALO(J)=YP
+30    CONTINUE
+40    CONTINUE
+      CALL MOVABS(300,30)
+      CALL AOUTST(30,'SIN(R)/R, DRAWN BY FORTRAN IV ')
+      CALL FINITT(0,740)
+      END
