@@ -20,3 +20,6 @@ consult these before finalizing any module:
 - **The PDP-11 FAQ** (archived Usenet FAQ) and community field guides —
   sanity checks on per-machine capability flags (EIS/CIS/FPU presence, odd
   memory sizes).
+- **Tektronix 4010 and 4010-1 Users Manual** (070-1225-00) and **Maintenance
+  Manual** (070-1183-01) — modes, control characters, addresses and timing of the
+  graphics terminal.

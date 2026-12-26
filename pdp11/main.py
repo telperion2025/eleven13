@@ -22,10 +22,11 @@ M5: 11/70 Massbus — RH70 at 176700 with an RP06/RP07 drive (devices/
 rh70_rp.py); --disk dispatches RP06/RP07-sized containers to the RH70 (§16).
 DMA devices get board.dma_host (Unibus map applied on the 11/70) and the
 RH70 gets board.massbus_host (22-bit physical direct, §6.1).
-M7: --console selects the virtual terminal (vt100/vt52/la36 escape-sequence
-frontends, graphics/vt100.py + la36.py, or the plain odt console) via
-make_terminal() below; --debug runs the extended debugger (control/debugger.py,
-§9) which supervises RUN (breakpoints/watchpoints) and owns the HALT shell.
+M7: --console selects the terminal. vt100, vt52 and 4010 are windows (session.py),
+which run this program again with --console raw, as the computer on their line; odt
+and la36 are text on standard input and output. --debug runs the extended debugger
+(control/debugger.py, §9) which supervises RUN (breakpoints/watchpoints) and owns the
+HALT shell.
 M8: --save/--restore are the §15 session snapshot CLI (control/snapshot.py);
 --powerfail/--powerrestore inject the vector-000024 sequence (§5.5) at the
 given bus cycles; --maxspeed is the explicit no-throttle spelling of the
@@ -35,8 +36,11 @@ default (§14).
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import logging
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
@@ -50,8 +54,9 @@ from pdp11.control.debugger import Debugger, crash_dump
 from pdp11.control.front_panel import ODT, FrontPanel
 from pdp11.control.rom_loader import attach_boot_rom
 from pdp11.control.snapshot import load_snapshot, restore_state, save_snapshot
-from pdp11.devices.dl11 import DL11
+from pdp11.devices.dl11 import DL11, LINE2_BASE, LINE2_VECTOR
 from pdp11.devices.dz11 import DZ11
+from pdp11.devices.dz11 import VECTOR_RX as DZ11_VECTOR
 from pdp11.devices.kw11l import KW11L
 from pdp11.devices.kw11p import KW11P
 from pdp11.devices.pc11 import PC11
@@ -78,9 +83,14 @@ from pdp11.disk_images.container import (
 from pdp11.errors import EmulationError
 from pdp11.graphics.framebuffer import VT11, VT11_BASE
 from pdp11.graphics.la36 import LA36Frontend
-from pdp11.graphics.render_backend import RenderBackend, StdioBackend
-from pdp11.graphics.terminal import ConsoleTerminal, TerminalFrontend
-from pdp11.graphics.vt100 import VT52Frontend, VT100Frontend
+from pdp11.graphics.render_backend import (
+    DeviceBackend,
+    RawBackend,
+    RenderBackend,
+    StdioBackend,
+)
+from pdp11.graphics.terminal import ConsoleTerminal, RawTerminal, TerminalFrontend
+from pdp11.session import BAUD_RATES, ENGINES, WINDOWS, Session, choose_engine, run_session
 from pdp11.system_clock import SystemClock
 
 _log = logging.getLogger(__name__)
@@ -102,15 +112,19 @@ PC11_BASE = 0o177550
 # RH70_BASE imported from bus.massbus (0o176700)
 
 
+def octal(text: str) -> int:
+    return int(text, 8)
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     """CLI surface per §4.1 — --machine has NO default (behavior differs
     fundamentally across machines; guessing a default silently would
     betray the profile-driven design)."""
     p = argparse.ArgumentParser(prog="eleven13", description="DEC PDP-11 emulator")
     p.add_argument("--machine", choices=sorted(PROFILES.keys()),
-                   help="which machine to emulate (no default: spec §4.1) — required "
-                        "unless --gui, where it is picked in the setup form")
-    p.add_argument("--memory", type=lambda s: int(s, 8), metavar="OCT_WORDS",
+                   help="which machine to emulate (no default: spec §4.1); needed with every "
+                        "option but --gui")
+    p.add_argument("--memory", type=octal, metavar="OCT_WORDS",
                    help="RAM size in octal words, overriding the profile max")
     p.add_argument("--disk", action="append", metavar="IMAGE",
                    help="attach a disk image (format detected per §16: RK05/RX01/"
@@ -131,12 +145,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "Massbus instead of a TM11; repeat for drives 1-7")
     p.add_argument("--papertape", action="append", metavar="PT",
                    help="attach a PC11 paper tape (.pt raw byte stream, §16)")
-    p.add_argument("--console", choices=["vt100", "vt52", "la36", "odt"],
-                   default="vt100", help="terminal frontend (§8)")
+    p.add_argument("--console", choices=["vt100", "vt52", "la36", "odt", "4010", "raw"],
+                   default="vt100",
+                   help="console terminal (§8): a DEC VT100 (default), a DEC VT52 or a Tektronix "
+                        "4010 graphics terminal in a window; la36 and odt are text where the "
+                        "emulator was started; raw is for a terminal program that does its own "
+                        "work")
+    p.add_argument("--line2", metavar="4010|DEVICE",
+                   help="a second serial line, a DL11 at 176500 with vector 300: 4010 connects a "
+                        "Tektronix 4010 in a window of its own, anything else is a terminal device")
+    p.add_argument("--baud", type=int, choices=BAUD_RATES,
+                   help="speed of the line to the 4010, or to the VT100 or VT52 if there is no "
+                        "4010 (default: 9600 for a 4010, else 19200)")
+    p.add_argument("--engine", choices=ENGINES, default="auto",
+                   help="which emulator runs behind the windows: this one, or the faster one in "
+                        "pascal/ (default: the faster one if it has been built)")
     p.add_argument("--gui", action="store_true",
-                   help="launch the optional tkinter GUI front end — console pane plus an "
-                        "on-screen instructions panel (§8 optional tkinter surface); uses "
-                        "the plain console inside the window. Needs stdlib tkinter (libtk)")
+                   help="open the start screen, where all of this can be chosen. This is also "
+                        "what happens without any option. Needs tkinter")
     p.add_argument("--vt11", action="store_true",
                    help="attach a VT11-class vector display at 176600 with a pixel "
                         "framebuffer for the optional pixel backend (§8)")
@@ -145,7 +171,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "a TM11 (mt) or TU45 (mm) tape")
     p.add_argument("--bootrom", metavar="FILE",
                    help="M9312 boot PROM image — §13")
-    p.add_argument("--switches", type=lambda s: int(s, 8), default=0, metavar="OCT",
+    p.add_argument("--switches", type=octal, default=0, metavar="OCT",
                    help="console switch register at 177570, in octal (not on the 11/03 and "
                         "11/94); early Unix boots single-user with 173030")
     p.add_argument("--config", metavar="FILE.json",
@@ -184,16 +210,14 @@ def _load_config_overrides(path: str | None) -> dict[str, Any]:
 
 def make_terminal(choice: str, backend: RenderBackend) -> TerminalFrontend:
     """--console selection (§8): the DL11 talks to a virtual terminal through
-    the TerminalFrontend interface — VT100 (default), VT52, or the LA36
-    hardcopy; "odt" keeps the plain text console. Only render_backend.py and
-    main.py touch host I/O (§8/§19.6)."""
-    if choice == "vt100":
-        return VT100Frontend(backend)
-    if choice == "vt52":
-        return VT52Frontend(backend)
+    the TerminalFrontend interface — a raw line to a terminal in a window, the LA36
+    hardcopy, or plain text. Only render_backend.py and main.py touch host I/O
+    (§8/§19.6)."""
     if choice == "la36":
         return LA36Frontend(backend)
-    return ConsoleTerminal(backend)             # "odt": plain console
+    if choice == "raw":
+        return RawTerminal(backend)
+    return ConsoleTerminal(backend)
 
 
 def assemble(args: argparse.Namespace, terminal: TerminalFrontend) -> SystemBoard:
@@ -237,12 +261,15 @@ def assemble(args: argparse.Namespace, terminal: TerminalFrontend) -> SystemBoar
     # A device is built when it is on the machine's list or has an image to use.
     # It takes all of its images: the first becomes drive 0, and so on.
     unibus = profile.bus is BusType.UNIBUS
+    # Vectors from 300 up go to DL11s first, and then to DZ11s.
+    dz11_vector = LINE2_VECTOR + 0o10 if args.line2 else DZ11_VECTOR
     builders: dict[str, Callable[[], tuple[int, BusDevice]]] = {
         "dl11_console": lambda: (CONSOLE_DL11_BASE, DL11(clock, terminal)),
         "kw11l": lambda: (KW11L_BASE, KW11L(clock)),
         "kw11p": lambda: (KW11P_BASE, KW11P(clock)),
         # BIRQ4 on Q-Bus, BR5 on Unibus (E11 default; flagged §22.4)
-        "dz11": lambda: (DZ11_BASE, DZ11(clock, br_level=5 if unibus else 4)),
+        "dz11": lambda: (DZ11_BASE, DZ11(clock, br_level=5 if unibus else 4,
+                                         vector=dz11_vector)),
         "rk11_rk05": lambda: (RK11_BASE, RK11(clock, board.dma_host, *map(RK05, rk_images))),
         "rx11": lambda: (RX11_BASE, RX11(clock, *rx_images)),
         "rl11": lambda: (RL11_BASE, RL11(clock, board.dma_host, *map(RLDrive, rl_images))),
@@ -268,6 +295,9 @@ def assemble(args: argparse.Namespace, terminal: TerminalFrontend) -> SystemBoar
             _log.info("device %r not implemented until its milestone — skipping", name)
     for path in (*(t.path for t in tapes[1:]), *(p.path for p in paper_tapes[1:])):
         _log.warning("%s ignored: there is only one drive for it", path)
+    if args.line2:
+        line2 = RawTerminal(DeviceBackend(args.line2))
+        board.attach_device(LINE2_BASE, DL11(clock, line2, LINE2_BASE, LINE2_VECTOR))
     if args.vt11:
         board.attach_device(VT11_BASE, VT11(clock, board.dma_host))
     # M8: --restore loads a §15 snapshot AFTER assembly (devices attached), so
@@ -330,18 +360,62 @@ def _oct_cycles(value: str | None) -> int | None:
     return int(value, 8) if value is not None else None   # octal CLI (§10.1)
 
 
+def parse_arguments(arguments: list[str]) -> argparse.Namespace:
+    parser = build_arg_parser()
+    args = parser.parse_args(arguments)
+    args.gui = args.gui or not arguments
+    if args.machine is None and not args.gui:
+        parser.error("--machine is required (no default, spec §4.1). Without any option, "
+                     "eleven13 opens a window where you can choose one")
+    if args.line2 == "4010" and args.console not in ("vt100", "vt52"):
+        parser.error("--line2 4010 is for a second terminal, beside a vt100 or vt52 console")
+    return args
+
+
+def session_from_arguments(arguments: list[str]) -> Session:
+    """For the start window: raises ValueError where the command line would exit."""
+    errors = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(errors):
+            return session_from(parse_arguments(arguments), arguments)
+    except SystemExit as error:
+        message = str(error) if isinstance(error.code, str) else errors.getvalue()
+        raise ValueError(message.rpartition("error: ")[2].strip()) from error
+
+
+def session_from(args: argparse.Namespace, arguments: list[str]) -> Session:
+    """What the windows need to know: which program to start, and which terminals."""
+    from pdp11.gui import instructions_for  # late: gui.py uses this module
+
+    engine = choose_engine(args.engine, second_line=args.line2 is not None)
+    return Session([*engine, *engine_arguments(arguments)], console=args.console,
+                   second=args.line2 == "4010", baud=args.baud, machine=args.machine,
+                   help=instructions_for(PROFILES[args.machine], args))
+
+
+def engine_arguments(arguments: list[str]) -> list[str]:
+    """The command line without what is only for the windows."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    parser.add_argument("--gui", action="store_true")
+    for name in ("--console", "--baud", "--engine", "--line2"):
+        parser.add_argument(name)
+    known, rest = parser.parse_known_args(arguments)
+    if known.line2 not in (None, "4010"):
+        rest += ["--line2", known.line2]
+    return rest
+
+
 def main(argv: list[str] | None = None, backend: RenderBackend | None = None) -> int:
     """Assemble the chosen machine and run until HALT/error."""
-    parser = build_arg_parser()
-    args = parser.parse_args(argv)
+    arguments = sys.argv[1:] if argv is None else argv
+    args = parse_arguments(arguments)
     logging.basicConfig(level=logging.INFO, format="%(name)s: %(message)s")
-    if not args.gui and args.machine is None:
-        parser.error("--machine is required (no default, spec §4.1) — or use --gui "
-                     "and pick the machine in the setup form")
     if args.gui:
         from pdp11.gui import run_gui  # lazy: optional host surface (§8)
         return run_gui(args)
-    host = backend if backend is not None else StdioBackend()
+    if args.console in WINDOWS and backend is None:
+        return run_session(session_from(args, arguments))
+    host = backend or (RawBackend() if args.console == "raw" else StdioBackend())
     terminal = make_terminal(args.console, host)      # --console frontend (§8, M7)
     board = assemble(args, terminal)
 

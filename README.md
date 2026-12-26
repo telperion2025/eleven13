@@ -14,7 +14,7 @@ The full engineering specification lives in **[DESIGN.md](DESIGN.md)** (Part A �
 - **M4** — 11/03 Q-Bus profile (BIAK/BDMG), EIS on the KEF11, DZ11, RX11/RX01 (RT-11 boots from RX01 on the 11/03);
 - **M5** — 11/70 MMU (3-mode I/D APR sets, MMR0–3), Unibus map, Massbus (RH70 + RP06/RP07), FP11;
 - **M6** — 11/94 (DCJ-11): CIS string ops, Q22-CD 22-bit map, J-11 MMU flavor, FPJ;
-- **M7** — VT100/VT52 terminal frontends and the LA36 hardcopy wired via `--console`, extended debugger, and the §11.1 diagnostic harness (4/4 profiles PASS on the built-in smoke diagnostic);
+- **M7** — VT100, VT52 and LA36 terminals wired via `--console`, extended debugger, and the §11.1 diagnostic harness (4/4 profiles PASS on the built-in smoke diagnostic);
 - **M8** — session snapshots with byte-identical restore, power-fail/restore (vector 000024), SIMH `.tap`/raw container round-trips, performance instrumentation (~225k instructions/s measured on the 11/20 spin loop, `pdp11/tests/test_determinism.py`), and the CI coverage gates.
 
 No `NotImplementedError` stubs remain — every instruction in scope is implemented (the former §19.10 loud stubs, devices and CIS CVT* ops, all landed; unused opcodes trap reserved as hardware does). Real DEC distribution media (RT-11 RX01/RK05/RL01 disks, RSX-11D kits and `.TPC` tapes) are checked in under `images/` for use with `--disk`, `--rk` and `--rl`.
@@ -27,10 +27,10 @@ Requires Python ≥ 3.11, < 3.13 and [uv](https://docs.astral.sh/uv/). The emula
 uv sync --extra dev        # create the venv, install pytest/ruff/mypy
 uv run eleven13 --machine 11/20          # CLI entry point
 uv run python -m pdp11.main --machine 11/20   # same thing, module form
-uv run eleven13 --gui                          # tkinter GUI: machine + all options in the setup form, then console + instructions panes
+uv run eleven13                                # the start window: choose a machine, its disks and its terminals
 ```
 
-`--machine {11/03,11/20,11/70,11/94}` is **required** — there is no default, because behavior differs fundamentally per machine (spec §4.1). See [docs/user-manual.md](docs/user-manual.md) for the full CLI reference and [docs/operator-manual.md](docs/operator-manual.md) for per-machine power-on/boot behavior.
+On the command line `--machine {11/03,11/20,11/70,11/94}` is **required** — there is no default, because behavior differs fundamentally per machine (spec §4.1). See [docs/user-manual.md](docs/user-manual.md) for the full CLI reference and [docs/operator-manual.md](docs/operator-manual.md) for per-machine power-on/boot behavior.
 
 > The full machine run loop (SystemBoard + bus + DL11 console + ODT) is live on all four profiles. Attach a disk container with `--disk` (format auto-detected per DESIGN.md §16 — real RT-11/RSX media are under `images/`), or supply a real M9312 boot PROM with `--bootrom`. Snapshots (`--save`/`--restore`) and power-fail injection (`--powerfail`/`--powerrestore`) are available per §15/§5.5.
 
@@ -47,11 +47,21 @@ uv run eleven13 --machine 11/70 --rl work.rl02 --boot rl     # RT-11 V5.3 from a
 
 At the `.` prompt, try `DIR`, `SHOW CONFIG` or `TYPE V4USER.TXT`.
 
+### Terminals in windows
+
+![A VT52 and a Tektronix 4010 on one PDP-11/03](docs/windows.png)
+
+`uv run eleven13` opens a window with ready-made systems, or lets you put one together from a machine, disks and terminals. The console is a VT100 or VT52, and a Tektronix 4010, the storage-tube graphics terminal of 1972, can stand beside it on a second serial line. On a Mac you can double-click `Eleven13.app` instead.
+
+Start the first system, "PDP-11/03 with a VT52 and a Tektronix 4010", and type `RUN DX0:TEKDEM` at the `.` prompt. [The user manual](docs/user-manual.md#7-the-windows) has the rest.
+
+### Larger systems
+
 The 11/70 also runs RSX-11D V6.2 and Unix V6, V7, 2.9BSD and 2.11BSD, from images that are not in this repository. [The operator manual](docs/operator-manual.md#systems-that-have-been-run-on-the-1170) has the commands.
 
 ## The Free Pascal version
 
-[`pascal/`](pascal/README.md) has the same emulator in Pascal. It is about 150 times as fast, and needs only the Free Pascal compiler: `make -C pascal`. The Python version is the reference that it is tested against.
+[`pascal/`](pascal/README.md) has the same emulator in Pascal. It is about 150 times as fast, and needs only the Free Pascal compiler: `make -C pascal`. The windows use it when it has been built. The Python version is the reference that it is tested against.
 
 ### Programs in BCPL
 
@@ -90,10 +100,11 @@ pdp11/            the emulator package (layout fixed by DESIGN.md §3)
   memory/         RAM, ROM, I/O page, bus map registers
   bus/            BusDevice contract + Unibus / Q-Bus / Massbus
   devices/        DL11, DZ11, RK05/RK11, RX11, RL11, RH70/RP, TM11, TQK11, PC11, clocks
-  graphics/       terminal frontends (VT100/VT52/LA36) + render backends
+  graphics/       terminal frontends (VT100/VT52/LA36/Tektronix 4010) + render backends
   disk_images/    SIMH-compatible containers (.tap, RK05/RX01/RP raw, PC11)
   control/        ODT front panel, debugger, snapshots, ROM loader
   tests/          skeleton tests + cpu_golden.py + device/diagnostic suites
+demos/            programs for the PDP-11, with their source
 pascal/           the emulator in Free Pascal, with its own README
 bcpl/             BCPL compiler for RT-11, written in BCPL
 docs/             the manuals above

@@ -9,4 +9,5 @@ htmlcov/
 dist/
 build/
 *.egg-info/
+my-disks/
 pascal/build/
