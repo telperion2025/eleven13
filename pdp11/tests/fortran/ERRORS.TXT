@@ -1,0 +1,11 @@
+?FORTRAN-E-Line 1: ) expected
+?FORTRAN-E-Line 4: Syntax error in an expression
+?FORTRAN-E-Line 5: Name expected
+?FORTRAN-E-Line 6: Declaration too late
+?FORTRAN-E-Line 7: Name expected
+?FORTRAN-E-Line 8: Unknown statement
+?FORTRAN-E-Line 9: Quote missing
+?FORTRAN-E-Line 11: Not a variable: Z
+?FORTRAN-E-Line 12: Label defined twice
+?FORTRAN-E-Line 13: The last statement of a DO is missing
+10 errors; there is no object file

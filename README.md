@@ -53,9 +53,9 @@ The 11/70 also runs RSX-11D V6.2 and Unix V6, V7, 2.9BSD and 2.11BSD, from image
 
 [`pascal/`](pascal/README.md) has the same emulator in Pascal. It is about 150 times as fast, and needs only the Free Pascal compiler: `make -C pascal`. The Python version is the reference that it is tested against.
 
-### Programs in BCPL
+### Programs in BCPL and FORTRAN
 
-[bcpl/](bcpl/README.md) has a BCPL compiler that runs under RT-11 on the emulated machines, with a library for drawing on a Tektronix 4010.
+[bcpl/](bcpl/README.md) has a BCPL compiler that runs under RT-11 on the emulated machines, and [fortran/](fortran/README.md) has a FORTRAN IV compiler that is written in that BCPL. Both have a library for drawing on a Tektronix 4010.
 
 ## Quality gates (spec §18.2)
 
@@ -96,6 +96,7 @@ pdp11/            the emulator package (layout fixed by DESIGN.md §3)
   tests/          skeleton tests + cpu_golden.py + device/diagnostic suites
 pascal/           the emulator in Free Pascal, with its own README
 bcpl/             BCPL compiler for RT-11, written in BCPL
+fortran/          FORTRAN IV compiler for RT-11, written in BCPL
 docs/             the manuals above
 DESIGN.md         the binding specification
 ```

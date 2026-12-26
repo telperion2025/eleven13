@@ -601,6 +601,8 @@ $( LET A, B = T!2, T!3
          OP2(I.MOV, IMM(STRWORD(T)), REG(R)); ENDCASE
       CASE N.VAR: CASE N.EL:
       $( LET D = ACCESS(T, R)
+         IF D!0=#60+R & D!1=E.NUM & D!3=-2 & T!1~=T.BYTE DO
+            D := OPER(#40+R, E.NONE, 0, 0)      // -(R) is shorter
          OP2(T!1=T.BYTE -> I.MOVB, I.MOV, D, REG(R))
          ENDCASE
       $)
@@ -786,8 +788,12 @@ $( LET A, B = T!2, T!3
          ENDCASE
       CASE N.VAR: CASE N.EL:
       $( LET D = ACCESS(T, 0)
-         OP2(I.MOV, PLUS2(D), PUSHED())
+         LET E = D
+         TEST D!0=#60 & D!1=E.NUM & D!3=-4      // -(R0) twice is shorter
+         THEN E, D := OPER(#40, E.NONE, 0, 0), E
+         OR   D := PLUS2(D)
          OP2(I.MOV, D, PUSHED())
+         OP2(I.MOV, E, PUSHED())
          ENDCASE
       $)
       CASE N.CALL: GENCALL(A, B); PUSH2(); ENDCASE

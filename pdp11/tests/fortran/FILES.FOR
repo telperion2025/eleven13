@@ -1,0 +1,72 @@
+C     FILES
+      DIMENSION X(5),Y(5)
+      BYTE LINE(40),T(12)
+      DO 10 I=1,5
+10    X(I)=I*1.5
+      DO 15 J=1,60
+15    WRITE(1,20) J,X
+20    FORMAT(I5,5F8.2)
+      REWIND 1
+      N=0
+30    READ(1,20,END=40) J,Y
+      N=N+1
+      S=S+Y(5)
+      GO TO 30
+40    TYPE *,N,J,S,Y
+      BACKSPACE 1
+      BACKSPACE 1
+      READ(1,20) J
+      TYPE *,'BACK',J
+      ENDFILE 1
+      REWIND 1
+      N=0
+41    READ(1,20,END=42) J
+      N=N+1
+      GO TO 41
+42    TYPE *,'NOW',N
+      OPEN(UNIT=2,NAME='DATA.TMP',TYPE='NEW',FORM='UNFORMATTED')
+      DO 50 I=1,200
+50    WRITE(2) I,(X(J),J=1,5),I*2
+      REWIND 2
+      DO 60 I=1,150
+      READ(2) J
+      IF(J.NE.I) TYPE *,'WRONG',I,J
+60    CONTINUE
+      BACKSPACE 2
+      READ(2) J,Y,K
+      TYPE *,J,Y,K
+      CLOSE(UNIT=2)
+      OPEN(UNIT=2,NAME='DATA.TMP',TYPE='OLD',FORM='UNFORMATTED')
+      I=0
+65    READ(2,END=66) J
+      I=I+1
+      GO TO 65
+66    TYPE *,'RECORDS',I
+      CLOSE(UNIT=2,DISPOSE='DELETE')
+      DEFINE FILE 3(100,12,U,IV)
+      DO 70 I=100,1,-1
+70    WRITE(3'I) I,X,I
+      DO 80 I=7,100,31
+      READ(3'I) J,Y,K
+80    TYPE *,I,J,K,IV,Y(5)
+      OPEN(UNIT=9,NAME='NOFILE.XXX',TYPE='OLD',ERR=90)
+      TYPE *,'WRONG'
+90    ENCODE(12,100,T) 3.25,17
+100   FORMAT(F6.2,I6)
+      TYPE 110,T
+110   FORMAT(1X,'<',12A1,'>')
+      DECODE(12,100,T) A,I
+      TYPE *,A,I
+      OPEN(UNIT=4,NAME='LIST.TXT',CARRIAGECONTROL='LIST')
+      WRITE(4,120)
+120   FORMAT('FIRST'/'SECOND')
+      CLOSE(UNIT=4)
+      CALL ASSIGN(4,'LIST.TXT')
+      READ(4,130) LINE
+130   FORMAT(40A1)
+      READ(4,130,END=140) LINE
+      TYPE 130,LINE
+      READ(4,130,END=140) LINE
+      TYPE *,'WRONG'
+140   READ(8,20) I
+      END

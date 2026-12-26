@@ -958,9 +958,11 @@ RDREC:	CLR	RPOS
 	CMPB	R0,#12
 	BEQ	9$
 	CMPB	R0,#32
-	BEQ	8$			; CTRL/Z
+	BEQ	12$
 	JSR	PC,ADDCH
 	BR	11$
+12$:	MOV	#2,$TTYCO		; CTRL/Z
+	BR	8$
 20$:	MOV	L.RECL(R4),R2		; direct access
 21$:	JSR	PC,$GBYTE
 	BCS	7$
