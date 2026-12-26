@@ -5,10 +5,9 @@
 GET "LIBHDR"
 GET "TEK"
 
-// Chance. The low bits of RANDOM repeat after a few numbers, so PICK uses
-// the high ones.
+// Chance
 
-LET PICK(N) = MULDIV(RANDOM(32767)-1, N, 32767)         // 0 to N-1
+LET PICK(N) = RANDOM(N) - 1                             // 0 to N-1
 
 AND SHAKE(N) = PICK(2*N+1) - N                          // -N to N
 
