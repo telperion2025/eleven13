@@ -71,6 +71,11 @@ def test_setup_to_argv_omits_unset_fields() -> None:
     assert args.powerrestore is None
 
 
+def test_setup_to_argv_chooses_the_4010() -> None:
+    args = build_arg_parser().parse_args(setup_to_argv(machine="11/03", console="4010"))
+    assert args.console == "4010"
+
+
 def test_module_imports_headless() -> None:
     import pdp11.gui as gui  # noqa: F401 — import must not require tkinter/display
     assert isinstance(gui_available(), bool)

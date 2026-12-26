@@ -37,6 +37,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import sys
 import time
 from collections.abc import Callable
 from typing import Any
@@ -78,10 +79,11 @@ from pdp11.disk_images.container import (
 from pdp11.errors import EmulationError
 from pdp11.graphics.framebuffer import VT11, VT11_BASE
 from pdp11.graphics.la36 import LA36Frontend
-from pdp11.graphics.render_backend import RenderBackend, StdioBackend
-from pdp11.graphics.terminal import ConsoleTerminal, TerminalFrontend
+from pdp11.graphics.render_backend import RawBackend, RenderBackend, StdioBackend
+from pdp11.graphics.terminal import ConsoleTerminal, RawTerminal, TerminalFrontend
 from pdp11.graphics.vt100 import VT52Frontend, VT100Frontend
 from pdp11.system_clock import SystemClock
+from pdp11.tek4010_window import BAUD_RATES, DEFAULT_BAUD, run_window
 
 _log = logging.getLogger(__name__)
 
@@ -131,8 +133,13 @@ def build_arg_parser() -> argparse.ArgumentParser:
                         "Massbus instead of a TM11; repeat for drives 1-7")
     p.add_argument("--papertape", action="append", metavar="PT",
                    help="attach a PC11 paper tape (.pt raw byte stream, §16)")
-    p.add_argument("--console", choices=["vt100", "vt52", "la36", "odt"],
-                   default="vt100", help="terminal frontend (§8)")
+    p.add_argument("--console", choices=["vt100", "vt52", "la36", "odt", "4010", "raw"],
+                   default="vt100",
+                   help="terminal frontend (§8); 4010 opens a window that is a Tektronix 4010 "
+                        "graphics terminal; raw passes every character on as it is, for a "
+                        "terminal that does its own work")
+    p.add_argument("--baud", type=int, choices=BAUD_RATES, default=DEFAULT_BAUD,
+                   help="speed of the line to the 4010 (default: %(default)s)")
     p.add_argument("--gui", action="store_true",
                    help="launch the optional tkinter GUI front end — console pane plus an "
                         "on-screen instructions panel (§8 optional tkinter surface); uses "
@@ -193,6 +200,8 @@ def make_terminal(choice: str, backend: RenderBackend) -> TerminalFrontend:
         return VT52Frontend(backend)
     if choice == "la36":
         return LA36Frontend(backend)
+    if choice == "raw":
+        return RawTerminal(backend)
     return ConsoleTerminal(backend)             # "odt": plain console
 
 
@@ -341,7 +350,12 @@ def main(argv: list[str] | None = None, backend: RenderBackend | None = None) ->
     if args.gui:
         from pdp11.gui import run_gui  # lazy: optional host surface (§8)
         return run_gui(args)
-    host = backend if backend is not None else StdioBackend()
+    if args.console == "4010":
+        # The window runs this program again, as the computer on its line.
+        arguments = sys.argv[1:] if argv is None else argv
+        return run_window([sys.executable, "-m", "pdp11.main", *arguments, "--console", "raw"],
+                          args.baud)
+    host = backend or (RawBackend() if args.console == "raw" else StdioBackend())
     terminal = make_terminal(args.console, host)      # --console frontend (§8, M7)
     board = assemble(args, terminal)
 

@@ -47,6 +47,20 @@ uv run eleven13 --machine 11/70 --rl work.rl02 --boot rl     # RT-11 V5.3 from a
 
 At the `.` prompt, try `DIR`, `SHOW CONFIG` or `TYPE V4USER.TXT`.
 
+### Draw on a Tektronix 4010
+
+`--console 4010` makes the console a Tektronix 4010, the storage-tube graphics terminal of 1972, in a window of its own:
+
+```sh
+cp images/RTV4RK.00 work.rk05
+cp demos/tek4010/tekdem.rx01 demo.rx01
+uv run eleven13 --machine 11/03 --rk work.rk05 --disk demo.rx01 --boot rk --console 4010
+```
+
+Type `RUN DX0:TEKDEM` at the `.` prompt. [The user manual](docs/user-manual.md#8-the-tektronix-4010-graphics-terminal) has the rest.
+
+### Larger systems
+
 The 11/70 also runs RSX-11D V6.2 and Unix V6, V7, 2.9BSD and 2.11BSD, from images that are not in this repository. [The operator manual](docs/operator-manual.md#systems-that-have-been-run-on-the-1170) has the commands.
 
 ## Quality gates (spec §18.2)
@@ -82,10 +96,11 @@ pdp11/            the emulator package (layout fixed by DESIGN.md §3)
   memory/         RAM, ROM, I/O page, bus map registers
   bus/            BusDevice contract + Unibus / Q-Bus / Massbus
   devices/        DL11, DZ11, RK05/RK11, RX11, RL11, RH70/RP, TM11, TQK11, PC11, clocks
-  graphics/       terminal frontends (VT100/VT52/LA36) + render backends
+  graphics/       terminal frontends (VT100/VT52/LA36/Tektronix 4010) + render backends
   disk_images/    SIMH-compatible containers (.tap, RK05/RX01/RP raw, PC11)
   control/        ODT front panel, debugger, snapshots, ROM loader
   tests/          skeleton tests + cpu_golden.py + device/diagnostic suites
+demos/            programs for the PDP-11, with their source
 docs/             the manuals above
 DESIGN.md         the binding specification
 ```

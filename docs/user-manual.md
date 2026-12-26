@@ -33,7 +33,8 @@ eleven13 --gui                               # GUI only: everything chosen in th
 | `--tape TAP` | Attach a SIMH `.tap` magtape (§16), or a `.tpc` one (read-only), to the TM11 at 172520 (Unibus) or the TQK11 MSCP controller at 174500 (Q-Bus, 11/94 default). Only the first tape is used: there is one drive. | post-M8 |
 | `--tu TAP` | Attach a `.tap` or `.tpc` magtape to a TU45 drive on the 11/70's second Massbus controller, at 172440, instead of a TM11 (repeatable, up to 8 drives). RSX-11D's system generation needs it. | |
 | `--papertape PT` | Attach a PC11 paper tape (SIMH `.pt` = raw byte stream, read-only in v1, §16) to the PC11 at 177550. | post-M8 |
-| `--console {vt100,vt52,la36,odt}` | Terminal frontend (default `vt100`): a real VT100/VT52 escape-sequence state machine, or the LA36 hardcopy; `odt` is the plain text console. | M7 |
+| `--console {vt100,vt52,la36,odt,4010,raw}` | Terminal frontend (default `vt100`): a real VT100/VT52 escape-sequence state machine, or the LA36 hardcopy; `odt` is the plain text console. `4010` opens a window that is a Tektronix 4010 graphics terminal, see §8. `raw` passes every character on unchanged, for a terminal that does its own work. | M7 |
+| `--baud N` | Speed of the line to the 4010: 150, 300, 600, 1200, 2400, 4800 or 9600 (default). | |
 | `--gui` | Launch the optional tkinter GUI **with no other flags**: a setup form (machine, RAM, disk/tape/paper-tape/boot-ROM files, snapshot save/restore, throttle/debug/vt11, power-fail cycles) pre-filled from any CLI flags, then the console + instructions panes. Needs stdlib tkinter — see §7. | post-M8 |
 | `--vt11` | Attach a VT11-class vector display at 176600 (DPC/MPR/XPR/YPR + display-list engine) rendering into a pixel framebuffer for the optional pixel backend (§8). | post-M8 |
 | `--boot {rx,rk,rl,rp,mt,mm}` | Boot from drive 0 of the RX01, RK05, RL01/02 or RP controller, or from the TM11 (`mt`) or TU45 (`mm`) tape: loads its boot block at 000000 and starts it, as a DEC boot ROM would. | |
@@ -169,6 +170,8 @@ spec §8). It opens on a **setup form** — every option is chosen in the GUI:
   `~/.eleven13_recent_images.json` (updated automatically on every Start,
   most-recent first, capped at 12); a **Boot from** choice (`--boot`); a boot-ROM picker (`--bootrom`); snapshot
   **save**/**restore** file pickers (`--save`/`--restore`, §15)
+- **Terminal**: the text console, or a Tektronix 4010 (§8), which then opens in place of the
+  session view
 - **Checkboxes**: `--throttle`, `--debug`, `--vt11`; power-fail / power-restore
   cycle entries (`--powerfail`/`--powerrestore`, vector 000024, §5.5)
 
@@ -195,7 +198,79 @@ lazily and the headless test suite (`test_gui.py`) needs no display. On a
 machine without libtk, `--gui` exits with an actionable message. The plain
 stdio console (everything above) remains for headless/scripted use.
 
-## 8. Exit status
+## 8. The Tektronix 4010 graphics terminal
+
+![A surface drawn by an 11/03 on the 4010](tek4010.png)
+
+The 4010 (1972) draws lines on a storage tube: what the beam has written stays until the whole
+screen is erased. It hangs on the console's serial line, so any PDP-11 that can print can draw.
+`--console 4010` opens one as the console. It needs tkinter, like `--gui`.
+
+This is an 11/03 with an RK05 and a floppy disk, as it could be bought in 1975:
+
+```sh
+cp images/RTV4RK.00 work.rk05
+cp demos/tek4010/tekdem.rx01 demo.rx01
+uv run eleven13 --machine 11/03 --rk work.rk05 --disk demo.rx01 --boot rk --console 4010
+```
+
+At the `.` prompt type `RUN DX0:TEKDEM`. The demonstration draws three pictures, and lets you draw
+with the crosshair. Its source, [TEKDEM.MAC](../demos/tek4010/TEKDEM.MAC), is on the floppy too.
+
+2.11BSD has programs that draw on it:
+
+```sh
+echo 0 0 1 8 2 -6 3 5 4 -4 5 3 6 -2 7 1 8 0 | spline -n 200 | graph | plot -T4013
+```
+
+### Using it
+
+| | |
+|---|---|
+| **PAGE** | erases the screen, with the flash of the real one |
+| **RESET** | puts the cursor at the top left, and erases nothing |
+| **MAKE COPY** | saves the picture as `tek4010-copy-1.svg` (then 2, 3 ...) in the current directory |
+| crosshair | appears when a program asks for a position. Move it with the mouse or the arrow keys (Shift: ten points at a time). Then press the key that the program expects; a mouse click is a space |
+
+Text does not scroll. After 35 lines it goes on in a second column, in the middle of the screen,
+over whatever is there. When that is full too, the terminal waits until you press PAGE or the space
+bar. Press PAGE before a long listing. After 90 seconds without anything new the picture is dimmed,
+to save the tube; any key brings it back.
+
+Ctrl-C is the BREAK key, as in the other consoles of this version, and stops the PDP-11 at the `@`
+prompt. When you close the window, the PDP-11 stops, and the snapshot of `--save` is written.
+
+### Programming it
+
+Control characters: `ESC FF` erases, `GS` starts graph mode, `US` or `CR` ends it, `ESC SUB` shows
+the crosshair, `ESC ENQ` asks where the beam is, `ESC ETB` makes a copy. In graph mode a point is
+four characters, and each point after the first draws a line to it. x is 0 to 1023, y is 0 to 779,
+upwards:
+
+| Character | Value | May be left out |
+|---|---|---|
+| high y | 40 (octal) + y / 32 | if it is the same as last time |
+| low y | 140 + y mod 32 | if it and high x are the same |
+| high x | 40 + x / 32 | if it is the same |
+| low x | 100 + x mod 32 | never: this one draws |
+
+RT-11 starts a new line after 80 characters, which would end graph mode, so TEKDEM writes to the
+console interface directly.
+
+### With another emulator
+
+`tek4010 COMMAND...` puts the terminal on the line of any program that uses a terminal, for example
+`uv run tek4010 --baud 2400 eleven13 --machine 11/20 --console raw`. The program must pass NUL and
+DEL on, because DEL is a coordinate; `--console raw` does.
+
+### What is not like the real one
+
+The keyboard also sends lower case, which the real one could not (the screen shows capitals). The
+crosshair has a mouse instead of thumbwheels. A page that is full also accepts the space bar.
+
+The model follows Tektronix's 4010 Users Manual (070-1225-00) and Maintenance Manual (070-1183-01).
+
+## 9. Exit status
 
 `0` on clean HALT-to-ODT exit; non-zero on user-facing misuse (bad arguments,
 unreadable image) with an actionable message. Hardware-signaling conditions

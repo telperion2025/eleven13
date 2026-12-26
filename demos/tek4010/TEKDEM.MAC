@@ -1,0 +1,668 @@
+	.TITLE	TEKDEM	TEKTRONIX 4010 DEMONSTRATION
+	.IDENT	/V01/
+;
+; Draws pictures on a Tektronix 4010 that is the console terminal of a
+; PDP-11 with RT-11. It uses only the basic instruction set, so that it
+; runs on every PDP-11, the 11/03 without options included.
+;
+;	.MACRO TEKDEM
+;	.LINK TEKDEM
+;	.RUN TEKDEM
+;
+; The characters go straight to the console interface. The monitor would
+; start a new line after 80 characters and turn form feeds into line feeds.
+;
+	.MCALL	.TTYIN,.EXIT
+
+JSW	= 44			; job status word
+TTSPC	= 10000			;   keys come at once, without echo
+TPS	= 177564		; console output status
+TPB	= 177566		;   and data
+
+BEL	= 7
+FF	= 14
+CR	= 15
+LF	= 12
+SUBST	= 32			; SUB
+ESC	= 33
+GS	= 35
+US	= 37
+
+	.SBTTL	MENU
+
+START:	BIS	#TTSPC,@#JSW
+	CLR	R1			; let the monitor finish what
+1$:	BIT	#100,@#TPS		;   it is printing
+	BEQ	MENU
+	DEC	R1
+	BNE	1$
+MENU:	JSR	PC,ERASE
+	MOV	#MENTXT,R3
+	JSR	PC,STRING
+KEY:	JSR	PC,GETKEY
+	CMP	R0,#'1
+	BNE	1$
+	JSR	PC,WAVE
+	BR	NEXT
+1$:	CMP	R0,#'2
+	BNE	2$
+	JSR	PC,ROSE
+	BR	NEXT
+2$:	CMP	R0,#'3
+	BNE	3$
+	JSR	PC,HAT
+	BR	NEXT
+3$:	CMP	R0,#'4
+	BNE	4$
+	JSR	PC,SKETCH
+	BR	MENU
+4$:	BIC	#40,R0			; lower case to upper case
+	CMP	R0,#'Q
+	BNE	KEY
+	JSR	PC,ERASE
+	BIC	#TTSPC,@#JSW
+	.EXIT
+
+NEXT:	MOV	#350.,R1		; the picture is finished
+	CLR	R2
+	MOV	#ANYKEY,R3
+	JSR	PC,TEXT
+	JSR	PC,GETKEY
+	BR	MENU
+
+	.SBTTL	PICTURE 1: A DAMPED WAVE
+
+WAVE:	JSR	PC,ERASE
+	MOV	#300.,R1
+	MOV	#740.,R2
+	MOV	#WAVTXT,R3
+	JSR	PC,TEXT
+	MOV	#100.,R1		; the axes
+	MOV	#700.,R2
+	JSR	PC,MOVE
+	MOV	#80.,R2
+	JSR	PC,DRAW
+	MOV	#390.,R2
+	JSR	PC,MOVE
+	MOV	#980.,R1
+	JSR	PC,DRAW
+	MOV	#208.,R1		; marks at 1 to 8 seconds
+	MOV	#'1,DIGIT
+1$:	MOV	#382.,R2
+	JSR	PC,MOVE
+	MOV	#398.,R2
+	JSR	PC,DRAW
+	MOV	R1,-(SP)
+	SUB	#4,R1
+	MOV	#360.,R2
+	MOV	#DIGIT,R3
+	JSR	PC,TEXT
+	MOV	(SP)+,R1
+	INC	DIGIT
+	ADD	#108.,R1
+	CMP	R1,#980.
+	BLE	1$
+	MOV	#660.,R2		; marks at +1 and -1
+	MOV	#PLUS1,R3
+	JSR	PC,YMARK
+	MOV	#120.,R2
+	MOV	#MINUS1,R3
+	JSR	PC,YMARK
+
+	MOV	#ENVEL,CURVE		; the limits, dashed, and the wave
+	MOV	#1,SIGN
+	JSR	PC,GRAPH
+	NEG	SIGN
+	JSR	PC,GRAPH
+	MOV	#COSINE,CURVE
+	NEG	SIGN
+	JSR	PC,GRAPH
+	RTS	PC
+
+YMARK:	MOV	#92.,R1
+	JSR	PC,MOVE
+	MOV	#108.,R1
+	JSR	PC,DRAW
+	MOV	#50.,R1
+	SUB	#7,R2
+	JMP	TEXT
+
+; Draw CURVE from left to right. It loses 1/64 of its height at each step.
+
+GRAPH:	MOV	#17280.,AMPL		; 270 points, times 64
+	CLR	ANGLE
+	MOV	#100.,R1
+	MOV	#GS,R0			; the first vector is dark
+	JSR	PC,PUT
+1$:	JSR	PC,@CURVE
+	JSR	PC,HEIGHT
+	SUB	R0,AMPL
+	ADD	#19.,ANGLE
+	ADD	#4,R1
+	CMP	R1,#980.
+	BLE	1$
+	RTS	PC
+
+ENVEL:	BIT	#10,R1			; two steps on, two steps off
+	BEQ	1$
+	MOV	#GS,R0
+	JSR	PC,PUT
+1$:	JSR	PC,HEIGHT
+	TST	SIGN
+	BPL	2$
+	NEG	R0
+2$:	MOV	R0,R2
+	ADD	#390.,R2
+	JMP	DRAW
+
+COSINE:	MOV	R1,-(SP)
+	JSR	PC,HEIGHT
+	MOV	R0,R1
+	MOV	ANGLE,R0
+	JSR	PC,TCOS
+	MOV	(SP)+,R1
+	MOV	R0,R2
+	ADD	#390.,R2
+	JMP	DRAW
+
+HEIGHT:	MOV	AMPL,R0			; R0 = AMPL / 64
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	RTS	PC
+
+	.SBTTL	PICTURE 2: CIRCLES ON CIRCLES
+
+ROSE:	JSR	PC,ERASE
+	CLR	R1
+	MOV	#740.,R2
+	MOV	#ROSTXT,R3
+	JSR	PC,TEXT
+	MOV	#240.,BIG
+	MOV	#130.,SMALL
+1$:	CLR	ANGLE
+	MOV	#GS,R0
+	JSR	PC,PUT
+2$:	MOV	BIG,R1			; x = big cos a + small cos 6a
+	MOV	ANGLE,R0
+	JSR	PC,TCOS
+	MOV	R0,R4
+	JSR	PC,SIXTH
+	JSR	PC,TCOS
+	ADD	R0,R4
+	ADD	#512.,R4
+	MOV	BIG,R1			; y = big sin a - small sin 6a
+	MOV	ANGLE,R0
+	JSR	PC,TSIN
+	MOV	R0,R2
+	JSR	PC,SIXTH
+	JSR	PC,TSIN
+	SUB	R0,R2
+	ADD	#390.,R2
+	MOV	R4,R1
+	JSR	PC,DRAW
+	ADD	#4,ANGLE
+	CMP	ANGLE,#1024.
+	BLE	2$
+	SUB	#40.,BIG		; and again, smaller
+	SUB	#22.,SMALL
+	BGT	1$
+	RTS	PC
+
+SIXTH:	MOV	ANGLE,R0		; R0 = 6 ANGLE, R1 = SMALL
+	ASL	R0
+	ADD	ANGLE,R0
+	ASL	R0
+	MOV	SMALL,R1
+	RTS	PC
+
+	.SBTTL	PICTURE 3: A SURFACE WITH HIDDEN LINES
+
+; The surface is drawn from front to back. HIGH and LOW are the highest and
+; the lowest point drawn so far in each column. What lies between them is
+; behind something, and is left out.
+
+COLS	= 161.
+ROWS	= 24.				; before and behind the middle
+
+HAT:	JSR	PC,ERASE
+	MOV	#230.,R1
+	MOV	#740.,R2
+	MOV	#HATTXT,R3
+	JSR	PC,TEXT
+	CLR	R5
+1$:	MOV	#-1,HIGH(R5)
+	MOV	#77777,LOW(R5)
+	TST	(R5)+
+	CMP	R5,#COLS*2
+	BLT	1$
+	MOV	#-ROWS,ROW
+HATROW:	MOV	ROW,R0			; ROWSQ = (3 ROW) squared
+	ASL	R0
+	ADD	ROW,R0
+	MOV	R0,R1
+	JSR	PC,MULT
+	MOV	R1,ROWSQ
+	MOV	ROW,R0			; BASE = 310 + 6 ROW
+	ASL	R0
+	ADD	ROW,R0
+	ASL	R0
+	ADD	#310.,R0
+	MOV	R0,BASE
+	MOV	#-80.,COL
+	MOV	#6400.,COLSQ
+	MOV	#32.,XPOS
+	CLR	R5
+	CLR	SEEN
+HATCOL:	MOV	ROWSQ,R0		; the height depends only on the
+	ADD	COLSQ,R0		;   distance from the middle,
+	ASL	R0			;   taken twice for a smooth curve
+	ASL	R0
+	JSR	PC,ROOT
+	ASL	R0
+	MOV	PROFIL(R0),R4
+	ADD	BASE,R4
+	CMP	R4,HIGH(R5)
+	BGT	1$
+	CMP	R4,LOW(R5)
+	BLT	2$
+	TST	SEEN			; hidden. Was the last one too?
+	BEQ	6$
+	JSR	PC,EDGE			; no: draw to where it vanishes
+	MOV	XPOS,R1
+	JSR	PC,DRAW
+	CLR	SEEN
+	BR	6$
+1$:	MOV	#1,R3
+	BR	3$
+2$:	MOV	#-1,R3
+3$:	TST	SEEN			; visible. Was the last one too?
+	BNE	5$
+	MOV	R3,SEEN
+	MOV	XPOS,R1
+	MOV	R4,R2
+	TST	R5
+	BEQ	4$
+	SUB	#6,R1			; no: start where it appears
+	TST	-(R5)
+	JSR	PC,EDGE
+	TST	(R5)+
+4$:	JSR	PC,MOVE
+5$:	MOV	R3,SEEN
+	MOV	XPOS,R1
+	MOV	R4,R2
+	JSR	PC,DRAW
+	CMP	R4,HIGH(R5)
+	BLE	7$
+	MOV	R4,HIGH(R5)
+7$:	CMP	R4,LOW(R5)
+	BGE	6$
+	MOV	R4,LOW(R5)
+6$:	MOV	COL,R0			; the next square
+	ASL	R0
+	INC	R0
+	ADD	R0,COLSQ
+	INC	COL
+	ADD	#6,XPOS
+	TST	(R5)+
+	CMP	COL,#80.
+	BLE	HATCOL
+	INC	ROW
+	CMP	ROW,#ROWS
+	BLE	HATROW
+	RTS	PC
+
+EDGE:	MOV	HIGH(R5),R2		; R2 = the edge that SEEN is beyond
+	TST	SEEN
+	BPL	1$
+	MOV	LOW(R5),R2
+1$:	RTS	PC
+
+; R0 = square root of R0, without a sign. Uses R1, R2, R3.
+
+ROOT:	CLR	R1
+	MOV	#16384.,R2
+1$:	MOV	R1,R3
+	ADD	R2,R3
+	ASR	R1
+	CMP	R0,R3
+	BLO	2$
+	SUB	R3,R0
+	ADD	R2,R1
+2$:	ASR	R2
+	ASR	R2
+	BNE	1$
+	MOV	R1,R0
+	RTS	PC
+
+	.SBTTL	PICTURE 4: DRAWING WITH THE CROSSHAIR
+
+SKETCH:	JSR	PC,ERASE
+	MOV	#SKTXT,R3
+	JSR	PC,STRING
+	CLR	PEN
+1$:	MOV	#ESC,R0			; show the crosshair
+	JSR	PC,PUT
+	MOV	#SUBST,R0
+	JSR	PC,PUT
+	JSR	PC,GETKEY		; the terminal sends the key,
+	MOV	R0,R5
+	JSR	PC,COORD		;   x, y and a carriage return
+	MOV	R1,R4
+	JSR	PC,COORD
+	MOV	R1,R2
+	MOV	R4,R1
+	BIC	#40,R5			; space is now 0
+	CMP	R5,#'Q
+	BEQ	6$
+	CMP	R5,#'E
+	BEQ	SKETCH
+	CMP	R5,#'C
+	BEQ	4$
+	CMP	R5,#'M
+	BEQ	2$
+	TST	PEN
+	BNE	3$
+2$:	JSR	PC,MOVE			; start here, with a dot
+	BR	5$
+3$:	MOV	R1,-(SP)		; draw from the last point to this one
+	MOV	R2,-(SP)
+	MOV	LASTX,R1
+	MOV	LASTY,R2
+	JSR	PC,MOVE
+	MOV	(SP)+,R2
+	MOV	(SP)+,R1
+	BR	5$
+4$:	JSR	PC,CIRCLE
+	JSR	PC,MOVE
+5$:	JSR	PC,DRAW
+	MOV	R1,LASTX
+	MOV	R2,LASTY
+	INC	PEN
+	BR	1$
+6$:	RTS	PC
+
+COORD:	JSR	PC,5$			; R1 = the coordinate in two characters
+	MOV	R0,R1
+	ASL	R1
+	ASL	R1
+	ASL	R1
+	ASL	R1
+	ASL	R1
+	JSR	PC,5$
+	BIS	R0,R1
+	RTS	PC
+5$:	.TTYIN
+	BIC	#177740,R0
+	RTS	PC
+
+CIRCLE:	MOV	R1,LASTX		; around R1, R2, with radius 60
+	MOV	R2,LASTY
+	MOV	#GS,R0
+	JSR	PC,PUT
+	CLR	ANGLE
+1$:	MOV	#60.,R1
+	MOV	ANGLE,R0
+	JSR	PC,TSIN
+	MOV	R0,R2
+	ADD	LASTY,R2
+	MOV	#60.,R1
+	MOV	ANGLE,R0
+	JSR	PC,TCOS
+	MOV	R0,R1
+	ADD	LASTX,R1
+	JSR	PC,DRAW
+	ADD	#32.,ANGLE
+	CMP	ANGLE,#1024.
+	BLE	1$
+	MOV	LASTX,R1
+	MOV	LASTY,R2
+	RTS	PC
+
+	.SBTTL	THE TERMINAL
+
+; Go to R1, R2 without drawing (MOVE), or draw a line to there (DRAW).
+; Only the bytes of the address that have changed are sent. All registers
+; are kept.
+
+MOVE:	MOV	R0,-(SP)
+	MOV	#GS,R0
+	JSR	PC,PUT
+	MOV	(SP)+,R0
+DRAW:	MOV	R0,-(SP)
+	MOV	R3,-(SP)
+	MOV	R2,R0
+	JSR	PC,HIBITS
+	CMPB	R0,OLDHY
+	BEQ	1$
+	MOVB	R0,OLDHY
+	JSR	PC,PUT			; high Y
+1$:	MOV	R1,R0
+	JSR	PC,HIBITS
+	MOV	R0,R3			; high X, for later
+	MOV	R2,R0
+	BIC	#177740,R0
+	BIS	#140,R0
+	CMPB	R3,OLDHX		; low Y must come before high X
+	BNE	2$
+	CMPB	R0,OLDLY
+	BEQ	3$
+2$:	MOVB	R0,OLDLY
+	JSR	PC,PUT			; low Y
+	CMPB	R3,OLDHX
+	BEQ	3$
+	MOV	R3,R0
+	MOVB	R0,OLDHX
+	JSR	PC,PUT			; high X
+3$:	MOV	R1,R0
+	BIC	#177740,R0
+	BIS	#100,R0
+	JSR	PC,PUT			; low X: now it draws
+	MOV	(SP)+,R3
+	MOV	(SP)+,R0
+	RTS	PC
+
+HIBITS:	ASR	R0
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	BIC	#177740,R0
+	BIS	#40,R0
+	RTS	PC
+
+; Write the text at R3, at R1, R2 (TEXT) or where the cursor is (STRING).
+
+TEXT:	JSR	PC,MOVE
+	MOV	#US,R0
+	JSR	PC,PUT
+STRING:	MOVB	(R3)+,R0
+	BEQ	1$
+	JSR	PC,PUT
+	BR	STRING
+1$:	RTS	PC
+
+ERASE:	MOV	#ESC,R0
+	JSR	PC,PUT
+	MOV	#FF,R0
+
+PUT:	TSTB	@#TPS			; send the character in R0
+	BPL	PUT
+	MOVB	R0,@#TPB
+	RTS	PC
+
+GETKEY:	.TTYIN				; R0 = the next key that prints
+	BIC	#177600,R0
+	CMP	R0,#40
+	BLT	GETKEY
+	RTS	PC
+
+	.SBTTL	ARITHMETIC
+
+; R0 = R1 times the sine (TSIN) or cosine (TCOS) of R0. A circle is 1024.
+; Uses R1.
+
+TCOS:	ADD	#256.,R0
+TSIN:	MOV	R2,-(SP)
+	BIC	#176000,R0
+	MOV	R0,R2
+	BIT	#256.,R0		; second or fourth quarter: backwards
+	BEQ	1$
+	NEG	R0
+1$:	BIC	#177000,R0
+	ASL	R0
+	MOV	SINES(R0),R0
+	BIT	#512.,R2		; third or fourth: negative
+	BEQ	2$
+	NEG	R0
+2$:	ASL	R1			; the table is times 32768
+	JSR	PC,MULT
+	ROL	R1			; round
+	ADC	R0
+	MOV	(SP)+,R2
+	RTS	PC
+
+; R0 (high) and R1 (low) = R0 times R1
+
+MULT:	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R0,R2
+	MOV	R1,-(SP)		; negative if one of them is
+	TST	R2
+	BPL	1$
+	NEG	R2
+	COM	(SP)
+1$:	TST	R1
+	BPL	2$
+	NEG	R1
+2$:	CLR	R0
+	MOV	#16.,R3
+	CLC
+3$:	ROR	R0
+	ROR	R1
+	BCC	4$
+	ADD	R2,R0
+4$:	DEC	R3
+	BNE	3$
+	ROR	R0
+	ROR	R1
+	TST	(SP)+
+	BPL	5$
+	NEG	R0
+	NEG	R1
+	SBC	R0
+5$:	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	RTS	PC
+
+	.SBTTL	DATA
+
+MENTXT:	.ASCII	/TEKTRONIX 4010 DEMONSTRATION/<CR><LF><LF>
+	.ASCII	/  1  A DAMPED WAVE/<CR><LF>
+	.ASCII	/  2  CIRCLES ON CIRCLES/<CR><LF>
+	.ASCII	/  3  A SURFACE WITH HIDDEN LINES/<CR><LF>
+	.ASCII	/  4  DRAW WITH THE CROSSHAIR/<CR><LF>
+	.ASCII	/  Q  BACK TO RT-11/<CR><LF><LF>
+	.ASCIZ	/WHICH? /
+ANYKEY:	.ASCIZ	<BEL>/PRESS SPACE FOR THE MENU/
+WAVTXT:	.ASCIZ	/DAMPED OSCILLATION, 8 SECONDS/
+ROSTXT:	.ASCIZ	/CIRCLES ON CIRCLES/
+HATTXT:	.ASCIZ	?SIN(R)/R, WITH THE HIDDEN LINES REMOVED?
+SKTXT:	.ASCII	/SPACE: LINE TO HERE   M: START A NEW LINE   /
+	.ASCIZ	/C: CIRCLE   E: ERASE   Q: MENU/
+PLUS1:	.ASCIZ	/+1/
+MINUS1:	.ASCIZ	/-1/
+OLDHY:	.BYTE	0			; what the terminal remembers
+OLDLY:	.BYTE	0			;   of the last address
+OLDHX:	.BYTE	0
+	.EVEN
+
+DIGIT:	.WORD	0
+CURVE:	.WORD	0
+SIGN:	.WORD	0
+AMPL:	.WORD	0
+ANGLE:	.WORD	0
+BIG:	.WORD	0
+SMALL:	.WORD	0
+ROW:	.WORD	0
+ROWSQ:	.WORD	0
+BASE:	.WORD	0
+COL:	.WORD	0
+COLSQ:	.WORD	0
+XPOS:	.WORD	0
+SEEN:	.WORD	0			; 1 above HIGH, -1 below LOW, 0 hidden
+PEN:	.WORD	0
+LASTX:	.WORD	0
+LASTY:	.WORD	0
+
+SINES:					; a quarter of a sine, times 32768
+	.WORD	0.,201.,402.,603.,804.,1005.,1206.,1407.
+	.WORD	1608.,1809.,2009.,2210.,2411.,2611.,2811.,3012.
+	.WORD	3212.,3412.,3612.,3812.,4011.,4211.,4410.,4609.
+	.WORD	4808.,5007.,5205.,5404.,5602.,5800.,5998.,6195.
+	.WORD	6393.,6590.,6787.,6983.,7180.,7376.,7571.,7767.
+	.WORD	7962.,8157.,8351.,8546.,8740.,8933.,9127.,9319.
+	.WORD	9512.,9704.,9896.,10088.,10279.,10469.,10660.,10850.
+	.WORD	11039.,11228.,11417.,11605.,11793.,11980.,12167.,12354.
+	.WORD	12540.,12725.,12910.,13095.,13279.,13463.,13646.,13828.
+	.WORD	14010.,14192.,14373.,14553.,14733.,14912.,15091.,15269.
+	.WORD	15447.,15624.,15800.,15976.,16151.,16326.,16500.,16673.
+	.WORD	16846.,17018.,17190.,17361.,17531.,17700.,17869.,18037.
+	.WORD	18205.,18372.,18538.,18703.,18868.,19032.,19195.,19358.
+	.WORD	19520.,19681.,19841.,20001.,20160.,20318.,20475.,20632.
+	.WORD	20788.,20943.,21097.,21251.,21403.,21555.,21706.,21856.
+	.WORD	22006.,22154.,22302.,22449.,22595.,22740.,22884.,23028.
+	.WORD	23170.,23312.,23453.,23593.,23732.,23870.,24008.,24144.
+	.WORD	24279.,24414.,24548.,24680.,24812.,24943.,25073.,25202.
+	.WORD	25330.,25457.,25583.,25708.,25833.,25956.,26078.,26199.
+	.WORD	26320.,26439.,26557.,26674.,26791.,26906.,27020.,27133.
+	.WORD	27246.,27357.,27467.,27576.,27684.,27791.,27897.,28002.
+	.WORD	28106.,28209.,28311.,28411.,28511.,28610.,28707.,28803.
+	.WORD	28899.,28993.,29086.,29178.,29269.,29359.,29448.,29535.
+	.WORD	29622.,29707.,29792.,29875.,29957.,30038.,30118.,30196.
+	.WORD	30274.,30350.,30425.,30499.,30572.,30644.,30715.,30784.
+	.WORD	30853.,30920.,30986.,31050.,31114.,31177.,31238.,31298.
+	.WORD	31357.,31415.,31471.,31527.,31581.,31634.,31686.,31737.
+	.WORD	31786.,31834.,31881.,31927.,31972.,32015.,32058.,32099.
+	.WORD	32138.,32177.,32214.,32251.,32286.,32319.,32352.,32383.
+	.WORD	32413.,32442.,32470.,32496.,32522.,32546.,32568.,32590.
+	.WORD	32610.,32629.,32647.,32664.,32679.,32693.,32706.,32718.
+	.WORD	32729.,32738.,32746.,32753.,32758.,32762.,32766.,32767.
+	.WORD	32767.
+
+PROFIL:					; 280 sin(x) / x, for x = 0.085 r
+	.WORD	280.,280.,279.,277.,275.,272.,268.,264.
+	.WORD	259.,253.,247.,241.,234.,226.,218.,210.
+	.WORD	201.,192.,183.,173.,163.,153.,143.,133.
+	.WORD	122.,112.,102.,91.,81.,71.,61.,52.
+	.WORD	42.,33.,24.,16.,7.,0.,-8.,-15.
+	.WORD	-21.,-27.,-33.,-38.,-42.,-46.,-50.,-53.
+	.WORD	-55.,-57.,-59.,-60.,-61.,-61.,-61.,-60.
+	.WORD	-59.,-57.,-55.,-53.,-51.,-48.,-45.,-42.
+	.WORD	-38.,-35.,-31.,-27.,-23.,-19.,-15.,-11.
+	.WORD	-7.,-4.,0.,4.,8.,11.,14.,17.
+	.WORD	20.,23.,25.,28.,30.,31.,33.,34.
+	.WORD	35.,35.,36.,36.,36.,35.,35.,34.
+	.WORD	33.,31.,30.,28.,26.,24.,22.,20.
+	.WORD	17.,15.,13.,10.,7.,5.,2.,0.
+	.WORD	-3.,-5.,-8.,-10.,-12.,-14.,-16.,-18.
+	.WORD	-19.,-21.,-22.,-23.,-24.,-25.,-25.,-25.
+	.WORD	-26.,-26.,-25.,-25.,-24.,-24.,-23.,-22.
+	.WORD	-20.,-19.,-18.,-16.,-15.,-13.,-11.,-9.
+	.WORD	-7.,-5.,-4.,-2.,0.,2.,4.,6.
+	.WORD	8.,9.,11.,12.,14.,15.,16.,17.
+	.WORD	18.,18.,19.,19.,20.,20.,20.,20.
+	.WORD	19.,19.,18.,18.,17.,16.,15.,14.
+	.WORD	13.,11.,10.,9.,7.,6.,4.,3.
+	.WORD	1.,0.,-2.,-3.,-5.,-6.,-7.,-9.
+	.WORD	-10.,-11.,-12.,-13.,-14.,-14.,-15.,-15.
+	.WORD	-16.,-16.,-16.,-16.,-16.,-16.,-16.,-15.
+	.WORD	-15.,-14.,-13.,-12.,-11.,-10.,-9.,-8.
+
+HIGH:	.BLKW	COLS
+LOW:	.BLKW	COLS
+
+	.END	START

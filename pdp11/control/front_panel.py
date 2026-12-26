@@ -65,16 +65,29 @@ class ODT:
 
     def _readline(self) -> str | None:
         """Read one line of host input through the terminal (bytes until
-        CR/LF). Returns None when host input is exhausted (EOF)."""
+        CR/LF), and echo it if the host does not. Returns None when host input
+        is exhausted (EOF)."""
+        echo = not self.terminal.echoes
         chars: list[str] = []
         while True:
             b = self.terminal.read()
             if b is None:
                 if self.terminal.at_eof():
                     return None      # non-interactive stdin closed: stop waiting
+                if self.terminal.wait():
+                    continue
                 return ""            # no input pending: treat as empty line
             if b in (0o012, 0o015):  # LF / CR ends the line
+                if echo:
+                    self._emit("\r\n")
                 break
+            if echo and b in (0o010, 0o177):       # backspace and rubout
+                if chars:
+                    chars.pop()
+                    self._emit("\b")
+                continue
+            if echo:
+                self._emit(chr(b))
             chars.append(chr(b))
         return "".join(chars)
 

@@ -15,6 +15,7 @@ truncation where a plausible match exists; keys with no 7-bit equivalent
 
 from __future__ import annotations
 
+import atexit
 import logging
 import os
 import select
@@ -46,6 +47,14 @@ class RenderBackend(ABC):
         closed). Default: never EOF (interactive)."""
         return False
 
+    def wait(self) -> bool:
+        """Wait a moment for a key. False when keys do not come one by one."""
+        return False
+
+    def hung_up(self) -> bool:
+        """True when this was a terminal and its window has been closed."""
+        return False
+
 
 class StdioBackend(RenderBackend):
     """M2 text backend: POSIX stdin/stdout via select (non-blocking getch)."""
@@ -65,7 +74,10 @@ class StdioBackend(RenderBackend):
         ready, _, _ = select.select([sys.stdin], [], [], 0)   # non-blocking poll
         if not ready:
             return None
-        data = os.read(0, 256)
+        try:
+            data = os.read(0, 256)
+        except OSError:                     # the terminal's window was closed
+            data = b""
         if not data:
             self._eof = True                # host input stream exhausted
             return None
@@ -76,8 +88,41 @@ class StdioBackend(RenderBackend):
                 _log.debug("dropped non-7-bit host key 0x%02x (§8)", b)
         return self._buf.pop(0) if self._buf else None
 
+    def wait(self) -> bool:
+        select.select([sys.stdin], [], [], 0.1)
+        return True
+
     def putch(self, byte: int) -> None:
         sys.stdout.write(chr(byte & 0o177))
 
     def flush(self) -> None:
         sys.stdout.flush()
+
+
+class RawBackend(StdioBackend):
+    """Standard input and output for --console raw: a terminal is put into raw mode, so
+    that every key goes to the PDP-11 at once, and nothing is changed on the way."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._is_tty = os.isatty(0)
+        if self._is_tty:
+            import termios
+            import tty
+            saved = termios.tcgetattr(0)
+
+            def restore() -> None:
+                if not self.hung_up():
+                    termios.tcsetattr(0, termios.TCSANOW, saved)
+
+            atexit.register(restore)
+            tty.setraw(0, termios.TCSANOW)
+
+    def hung_up(self) -> bool:
+        return self._is_tty and self._eof
+
+    def putch(self, byte: int) -> None:
+        try:
+            os.write(1, bytes([byte & 0o177]))
+        except OSError:
+            pass                            # nobody is reading any more

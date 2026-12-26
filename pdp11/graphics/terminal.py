@@ -33,6 +33,7 @@ class TerminalFrontend(ABC):
     bytes from it and writes output bytes to it."""
 
     name: str = "terminal"
+    echoes = True          # the host shows what is typed at the ODT prompt
 
     @abstractmethod
     def read(self) -> int | None:
@@ -49,6 +50,11 @@ class TerminalFrontend(ABC):
 
     def at_eof(self) -> bool:
         """True when host input is exhausted (non-interactive stdin)."""
+        return False
+
+    def wait(self) -> bool:
+        """Wait a moment for host input. False when there is nothing to wait for,
+        because all input is there from the start."""
         return False
 
 
@@ -90,6 +96,9 @@ class BackendTerminal(TerminalFrontend):
     def at_eof(self) -> bool:
         return not self._queue and self._backend.at_eof()
 
+    def wait(self) -> bool:
+        return self._backend.wait()
+
 
 class ConsoleTerminal(BackendTerminal):
     """A plain text terminal over a RenderBackend (M2): output passes through
@@ -100,3 +109,31 @@ class ConsoleTerminal(BackendTerminal):
     def write(self, byte: int) -> None:
         self._backend.putch(byte & 0o177)     # hard 7-bit mask (§8)
         self._backend.flush()
+
+
+class RawTerminal(BackendTerminal):
+    """--console raw: a terminal that does all of its own work, such as a Tektronix
+    4010. Every character goes through, also NUL and DEL, which are coordinates to a
+    4010. The host does not echo what is typed, so the ODT shell has to."""
+
+    name = "raw"
+    echoes = False
+
+    BREAK_POLL = 100       # instructions between two looks at the host's input
+
+    def __init__(self, backend: RenderBackend) -> None:  # noqa: F821
+        super().__init__(backend)
+        self._countdown = 0
+
+    def write(self, byte: int) -> None:
+        self._backend.putch(byte & 0o177)
+        self._backend.flush()
+
+    def break_pending(self) -> bool:
+        if self._countdown:
+            self._countdown -= 1
+            return False
+        self._countdown = self.BREAK_POLL
+        self._fill()                                # BREAK overtakes what is still unread
+        # When the terminal has gone, stop too: ODT then finds no input and quits.
+        return super().break_pending() or self._backend.hung_up()

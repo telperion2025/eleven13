@@ -47,7 +47,7 @@ counters — see docs/user-manual.md §4 for the command list.
 The console output goes to the selected terminal frontend (M7, spec §8):
 `--console vt100` (default, real VT100 escape-sequence state machine),
 `vt52`, `la36` (DECwriter hardcopy — lines print on LF/FF, not on a screen),
-or `odt` (plain text). All are 7-bit ASCII devices; host keys with no 7-bit
+`odt` (plain text), or `4010` (Tektronix graphics terminal in a window). All are 7-bit ASCII devices; host keys with no 7-bit
 equivalent are dropped with a debug-log note (§8).
 
 ## 3. The 11/20 bin-load ritual (operator's writeup, spec §13)

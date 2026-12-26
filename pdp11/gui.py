@@ -40,6 +40,7 @@ import json
 import os
 import queue
 import threading
+import time
 from argparse import Namespace
 from functools import partial
 from typing import TYPE_CHECKING
@@ -57,6 +58,8 @@ if TYPE_CHECKING:  # pragma: no cover — typing only
 BREAK_BYTE = 0o003  # Ctrl-C / BREAK key (§13)
 RECENT_PLACEHOLDER = "Recent…"
 NO_BOOT = "(no: power-on default)"
+CONSOLE_PANE = "text console"
+CONSOLE_4010 = "Tektronix 4010 graphics terminal"
 
 
 def gui_available() -> bool:
@@ -192,7 +195,7 @@ def setup_to_argv(*, machine: str, memory: str = "", disks: list[str] | None = N
                   rps: list[str] | None = None,
                   tapes: list[str] | None = None, tus: list[str] | None = None,
                   paper_tapes: list[str] | None = None, bootrom: str = "",
-                  boot: str = "",
+                  boot: str = "", console: str = "",
                   throttle: bool = False, debug: bool = False, vt11: bool = False,
                   save: str = "", restore: str = "",
                   powerfail: tuple[bool, str] = (False, ""),
@@ -222,6 +225,8 @@ def setup_to_argv(*, machine: str, memory: str = "", disks: list[str] | None = N
         argv += ["--bootrom", bootrom.strip()]
     if boot:
         argv += ["--boot", boot]
+    if console:
+        argv += ["--console", console]
     if save.strip():
         argv += ["--save", save.strip()]
     if restore.strip():
@@ -288,6 +293,7 @@ class _GuiCtx:
         self.code = 0
         self.done = True
         self.started = False
+        self.argv_4010: list[str] = []         # set when a Tektronix 4010 takes over
 
 
 class TkGuiBackend(RenderBackend):
@@ -336,6 +342,10 @@ class TkGuiBackend(RenderBackend):
     def flush(self) -> None:
         pass  # the Tk side polls drain_output() via after()
 
+    def wait(self) -> bool:
+        time.sleep(0.02)
+        return True
+
     def at_eof(self) -> bool:
         with self._lock:
             return self._closed and self._in.empty()
@@ -359,7 +369,7 @@ def run_gui(args: Namespace) -> int:
         ) from exc
 
     from pdp11.control.debugger import crash_dump
-    from pdp11.main import _oct_cycles, assemble, build_arg_parser, run
+    from pdp11.main import _oct_cycles, assemble, build_arg_parser, main, run
 
     root = tk.Tk()
     root.title("eleven13 — setup")
@@ -445,6 +455,11 @@ def run_gui(args: Namespace) -> int:
     boot_var = tk.StringVar(value=args.boot or NO_BOOT)
     tk.Label(form, text="Boot from (--boot):").grid(row=11, column=0, sticky=tk.W)
     tk.OptionMenu(form, boot_var, NO_BOOT, *BOOT_DEVICES).grid(row=11, column=1, sticky=tk.W)
+
+    console_var = tk.StringVar(value=CONSOLE_4010 if args.console == "4010" else CONSOLE_PANE)
+    tk.Label(form, text="Terminal:").grid(row=11, column=2, sticky=tk.E)
+    tk.OptionMenu(form, console_var, CONSOLE_PANE, CONSOLE_4010).grid(
+        row=11, column=3, columnspan=3, sticky=tk.W)
 
     save_var = tk.StringVar(value=args.save or "")
     restore_var = tk.StringVar(value=args.restore or "")
@@ -556,6 +571,7 @@ def run_gui(args: Namespace) -> int:
             paper_tapes=list(pt_lb.get(0, tk.END)),
             bootrom=bootrom_var.get(),
             boot="" if boot_var.get() == NO_BOOT else boot_var.get(),
+            console="4010" if console_var.get() == CONSOLE_4010 else "",
             throttle=throttle_var.get(), debug=debug_var.get(),
             vt11=vt11_var.get(), save=save_var.get(), restore=restore_var.get(),
             powerfail=(pf_on.get(), pf_var.get()), powerrestore=(pr_on.get(), pr_var.get()))
@@ -564,6 +580,10 @@ def run_gui(args: Namespace) -> int:
                 + (sargs.tape or []) + (sargs.tu or []) + (sargs.papertape or []) \
                 + ([sargs.bootrom] if sargs.bootrom else []):
             add_recent(media)
+        if sargs.console == "4010":            # that is a window of its own
+            ctx.argv_4010 = [a for a in argv if a != "--gui"] + ["--baud", str(args.baud)]
+            root.destroy()
+            return
         sargs.gui = False                      # we are already inside the GUI
         backend = TkGuiBackend()
         terminal = ConsoleTerminal(backend)
@@ -616,6 +636,8 @@ def run_gui(args: Namespace) -> int:
 
     root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()
+    if ctx.argv_4010:
+        return main(ctx.argv_4010)
     return ctx.code
 
 
