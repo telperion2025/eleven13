@@ -13,8 +13,9 @@ equivalent are dropped with a debug-log note, never passed through as
 multi-byte garbage.
 
 M2 implements ConsoleTerminal (a plain text terminal over a RenderBackend);
-M7 implements the VT100/VT52 escape-sequence terminals (vt100.py) and the
-LA36 hardcopy terminal (la36.py), all subclassing BackendTerminal.
+M7 implements the LA36 hardcopy terminal (la36.py). The terminals with a screen
+(vt100.py, tek4010.py) are at the other end of a serial line, in a window of their
+own; here that line is a RawTerminal.
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ from collections import deque
 _log = logging.getLogger(__name__)
 
 BREAK_BYTE = 0o003  # host Ctrl-C is the BREAK key (§13)
+RAW_BREAK = 0o005   # but Ctrl-E from a terminal's window: Ctrl-C is for the PDP-11
 
 
 class TerminalFrontend(ABC):
@@ -43,8 +45,12 @@ class TerminalFrontend(ABC):
     def write(self, byte: int) -> None:
         """Send one guest output byte (7-bit) to the host display."""
 
+    def ready(self) -> bool:
+        """True when write() can take a byte without waiting."""
+        return True
+
     def break_pending(self) -> bool:
-        """True if the BREAK key (Ctrl-C, §13) is pending in the input queue.
+        """True if the BREAK key (§13) is pending in the input queue.
         Default: no BREAK source."""
         return False
 
@@ -62,20 +68,27 @@ class BackendTerminal(TerminalFrontend):
     """Shared host-input queue over a RenderBackend (M2; the M7 escape-sequence
     terminals vt100.py/la36.py subclass it). read() is non-blocking, returns
     7-bit bytes only — host keys with no 7-bit equivalent are dropped here
-    with a debug-log note (§8) — and break_pending() consumes a queued BREAK
-    byte. Subclasses implement write() (raw console, VT100, LA36)."""
+    with a debug-log note (§8) — and never the BREAK byte, which break_pending()
+    reports. Subclasses implement write() (plain console, raw, LA36)."""
+
+    break_byte = BREAK_BYTE
 
     def __init__(self, backend: RenderBackend) -> None:  # noqa: F821 — typing only
         from pdp11.graphics.render_backend import RenderBackend  # local: avoid cycle
         self._backend: RenderBackend = backend
         self._queue: deque[int] = deque()    # popleft() is O(1), unlike list.pop(0)
+        self._break = False
 
     def _fill(self) -> None:
         while True:
             b = self._backend.getch()
             if b is None:
                 return
-            if b <= 0o177:
+            if b == self.break_byte:
+                self._break = True
+                if not self.echoes:          # a person typed what is still unread, and not
+                    self._queue.clear()      # for the ODT prompt
+            elif b <= 0o177:
                 self._queue.append(b)
             else:
                 _log.debug("dropped non-7-bit host key 0x%02x (§8)", b)
@@ -88,15 +101,14 @@ class BackendTerminal(TerminalFrontend):
     def break_pending(self) -> bool:
         if not self._queue:
             self._fill()
-        if BREAK_BYTE in self._queue:
-            self._queue.remove(BREAK_BYTE)
-            return True
-        return False
+        pressed, self._break = self._break, False
+        return pressed
 
     def at_eof(self) -> bool:
         return not self._queue and self._backend.at_eof()
 
     def wait(self) -> bool:
+        self._break = False                  # the PDP-11 has stopped already
         return self._backend.wait()
 
 
@@ -112,18 +124,22 @@ class ConsoleTerminal(BackendTerminal):
 
 
 class RawTerminal(BackendTerminal):
-    """--console raw: a terminal that does all of its own work, such as a Tektronix
-    4010. Every character goes through, also NUL and DEL, which are coordinates to a
+    """--console raw and --line2: a terminal that does all of its own work, such as a
+    Tektronix 4010. Every character goes through, also NUL and DEL, which are coordinates to a
     4010. The host does not echo what is typed, so the ODT shell has to."""
 
     name = "raw"
     echoes = False
+    break_byte = RAW_BREAK
 
     BREAK_POLL = 100       # instructions between two looks at the host's input
 
     def __init__(self, backend: RenderBackend) -> None:  # noqa: F821
         super().__init__(backend)
         self._countdown = 0
+
+    def ready(self) -> bool:
+        return self._backend.ready()
 
     def write(self, byte: int) -> None:
         self._backend.putch(byte & 0o177)

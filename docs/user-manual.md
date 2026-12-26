@@ -1,6 +1,6 @@
 # eleven13 User Manual
 
-How to run the emulator: command line, machine selection, console, debugger,
+How to run the emulator: its windows, the command line, machine selection, console, debugger,
 snapshots and fault injection. The binding specification is
 [DESIGN.md](../DESIGN.md); this manual documents the user-facing surface.
 
@@ -16,15 +16,17 @@ Optional extras: `dev` (pytest, ruff, mypy — needed for the quality gates) and
 
 ## 2. Command line
 
+`eleven13` without options opens the start window (§7), where all of this can be chosen. With
+options it starts at once, and opens the windows of the terminals.
+
 ```
 eleven13 --machine {11/03,11/20,11/70,11/94} [options]
 python -m pdp11.main --machine 11/20 ...     # identical, module form
-eleven13 --gui                               # GUI only: everything chosen in the window (§7)
 ```
 
 | Option | Meaning | Milestone |
 |---|---|---|
-| `--machine {11/03,11/20,11/70,11/94}` | Selects the emulated model. Deliberately no default (spec §4.1); **required unless `--gui` is given** — in the GUI the machine is picked in the setup form. | M1 |
+| `--machine {11/03,11/20,11/70,11/94}` | Selects the emulated model. Deliberately no default (spec §4.1); needed with every option but `--gui`. | M1 |
 | `--memory OCT_WORDS` | RAM size in **octal** words, overriding the profile ceiling. The 11/70 and 11/94 have 4 MB by default. RT-11 V5.3 and RSX-11D check all of it when they start, which takes about a minute; `--memory 400000` (256 KB) starts in seconds. | M1 (parsed) |
 | `--disk IMAGE` | Attach a disk image; format auto-detected from file size per spec §16 (repeatable). Dispatched by container: RK05-sized → RK11 at 177400, RX01-sized → RX11 at 177170, RP-sized (512-byte sectors) → RH70 at 176700 (Massbus). | M3/M4/M5 |
 | `--rk IMAGE` | Attach an RK05 image of any length up to a full pack (repeatable). Short images, such as `images/RTV4RK.00`, are zero-padded in memory. | |
@@ -33,9 +35,11 @@ eleven13 --gui                               # GUI only: everything chosen in th
 | `--tape TAP` | Attach a SIMH `.tap` magtape (§16), or a `.tpc` one (read-only), to the TM11 at 172520 (Unibus) or the TQK11 MSCP controller at 174500 (Q-Bus, 11/94 default). Only the first tape is used: there is one drive. | post-M8 |
 | `--tu TAP` | Attach a `.tap` or `.tpc` magtape to a TU45 drive on the 11/70's second Massbus controller, at 172440, instead of a TM11 (repeatable, up to 8 drives). RSX-11D's system generation needs it. | |
 | `--papertape PT` | Attach a PC11 paper tape (SIMH `.pt` = raw byte stream, read-only in v1, §16) to the PC11 at 177550. | post-M8 |
-| `--console {vt100,vt52,la36,odt,4010,raw}` | Terminal frontend (default `vt100`): a real VT100/VT52 escape-sequence state machine, or the LA36 hardcopy; `odt` is the plain text console. `4010` opens a window that is a Tektronix 4010 graphics terminal, see §8. `raw` passes every character on unchanged, for a terminal that does its own work. | M7 |
-| `--baud N` | Speed of the line to the 4010: 150, 300, 600, 1200, 2400, 4800 or 9600 (default). | |
-| `--gui` | Launch the optional tkinter GUI **with no other flags**: a setup form (machine, RAM, disk/tape/paper-tape/boot-ROM files, snapshot save/restore, throttle/debug/vt11, power-fail cycles) pre-filled from any CLI flags, then the console + instructions panes. Needs stdlib tkinter — see §7. | post-M8 |
+| `--console {vt100,vt52,4010,la36,odt,raw}` | The console terminal. `vt100` (default), `vt52` and `4010` (Tektronix graphics terminal) are windows, see §7 and §8. `odt` is text where the emulator was started, for scripts and computers without a screen, and `la36` is a DECwriter: text that comes a line at a time. `raw` passes every character on unchanged, for a terminal program that does its own work. | M7 |
+| `--line2 {4010,DEVICE}` | A second serial line: a DL11 at **176500** (RCSR; RBUF 176502, XCSR 176504, XBUF 176506) with the vectors **300** (receive) and **304** (transmit), BR4. `4010` puts a Tektronix 4010 on it, in a window beside a `vt100` or `vt52` console. Anything else is a terminal device, such as `/dev/ttyUSB0`. The DZ11 moves to the vectors 310 and 314. | |
+| `--baud N` | Speed of the line to the 4010, or to the VT100 or VT52 if there is no 4010: 150, 300, 600, 1200, 2400, 4800, 9600 (usual for a 4010) or 19200 (usual for the others). | |
+| `--engine {auto,python,pascal}` | Which emulator runs behind the windows: this one, or the much faster one in Free Pascal, `pascal/build/eleven13`. `auto` takes the fast one if it has been built and can do what is asked. | |
+| `--gui` | Open the start window (§7), filled in from the other options. | post-M8 |
 | `--vt11` | Attach a VT11-class vector display at 176600 (DPC/MPR/XPR/YPR + display-list engine) rendering into a pixel framebuffer for the optional pixel backend (§8). | post-M8 |
 | `--boot {rx,rk,rl,rp,mt,mm}` | Boot from drive 0 of the RX01, RK05, RL01/02 or RP controller, or from the TM11 (`mt`) or TU45 (`mm`) tape: loads its boot block at 000000 and starts it, as a DEC boot ROM would. | |
 | `--switches OCT` | Console switch register at 177570 (11/20 and 11/70). Early Unix starts single-user with 173030. | |
@@ -72,14 +76,10 @@ drive 0, the second drive 1, and so on (8 RK05, 4 RL01/02, 8 RP, 2 RX01).
 
 ### M7: terminal frontends and the debugger
 
-`--console` selects the virtual terminal the DL11 console talks to (spec §8):
-`vt100` (default — a real VT100 state machine: CSI cursor/erase sequences,
-24-line scroll, ANSI/VT52 mode switching), `vt52` (the reduced VT52 variant),
-`la36` (a DECwriter hardcopy: output is buffered line-by-line and printed on
-LF/FF, not shown on a screen), or `odt` (plain text console). All are strictly
-7-bit ASCII devices; host keys with no 7-bit equivalent are dropped with a
-debug-log note (§8). `--debug` turns the HALT shell into the extended
-debugger and supervises RUN with breakpoints/watchpoints (see §4).
+`--console` selects the terminal that the DL11 console talks to. The VT100, the VT52 and the
+Tektronix 4010 are windows (§7, §8), and all are strictly 7-bit devices: host keys with no 7-bit
+equivalent do nothing. `--debug` turns the HALT shell into the extended debugger and supervises
+RUN with breakpoints/watchpoints (see §4).
 
 ## 3. Running a machine and the console
 
@@ -88,13 +88,9 @@ The flow is:
 1. `eleven13 --machine 11/03 --disk rk0.img --boot rk` assembles the machine
    from the profile and boots the disk. Without `--boot` it starts at the
    profile's power-on PC (spec §13).
-2. The DL11 console connects to the selected terminal frontend
-   (`--console vt100` default). The VT100 frontend is a real escape-sequence
-   state machine, not raw pass-through (spec §7/§8); it is a strictly 7-bit
-   ASCII device — host keys with no 7-bit equivalent are dropped with a
-   debug-log note, never passed through as multi-byte garbage (spec §8).
-3. On HALT (or BREAK), control falls to **ODT** — the `@` prompt: `/`
-   examine, `\` deposit, `G` go, octal addresses only (spec §9) — or to the
+2. The console's window opens (`--console vt100` is the default).
+3. On HALT, or BREAK (Ctrl-E in a window; Ctrl-C with `--console odt`), control falls to
+   **ODT** — the `@` prompt: `/` examine, `\` deposit, `G` go, `P` proceed, octal addresses only (spec §9) — or to the
    extended debugger with `--debug`.
 
 ## 4. Debugger (`--debug`, M7)
@@ -154,70 +150,87 @@ choose between the two flags. RSTS/RSX-style orderly shutdown and auto-restart
 code paths become testable without real power events (spec §5.5, §11.9) —
 `test_console.py::test_powerfail_and_restore_trap_vector_024` shows the shape.
 
-## 7. Graphical front end (`--gui`)
+## 7. The windows
+
+![A VT52 and a Tektronix 4010 on one PDP-11/03](windows.png)
 
 ```sh
-eleven13 --gui                  # needs stdlib tkinter (libtk + display); no other flags needed
+uv run eleven13
 ```
 
-`--gui` opens a tkinter window (the optional tkinter host surface sanctioned by
-spec §8). It opens on a **setup form** — every option is chosen in the GUI:
+opens the **start window**. On a Mac, a double click on `Eleven13.app` in the repository does the
+same without a terminal; drag it to the Dock to have it at hand. It needs
+[uv](https://docs.astral.sh/uv), and builds the fast Pascal emulator if `fpc` is installed. The
+windows need tkinter, which is part of Python on macOS; on Linux install `python3-tk`.
 
-- **Machine** dropdown (11/03, 11/20, 11/70, 11/94; pre-selected if `--machine`
-  was also given), **RAM size** in octal words (blank = profile max)
-- **Media**: repeatable browse/add lists for `--disk`, `--rk`, `--rl`, `--rp`, `--tape`, `--tu`,
-  `--papertape` — each with a **Recent ▾** dropdown fed by
-  `~/.eleven13_recent_images.json` (updated automatically on every Start,
-  most-recent first, capped at 12); a **Boot from** choice (`--boot`); a boot-ROM picker (`--bootrom`); snapshot
-  **save**/**restore** file pickers (`--save`/`--restore`, §15)
-- **Terminal**: the text console, or a Tektronix 4010 (§8), which then opens in place of the
-  session view
-- **Checkboxes**: `--throttle`, `--debug`, `--vt11`; power-fail / power-restore
-  cycle entries (`--powerfail`/`--powerrestore`, vector 000024, §5.5)
+**Ready-made systems** start with one click:
 
-**Start** assembles the machine from the form (via `pdp11.gui.setup_to_argv` →
-the normal CLI parser, so GUI and console share one validation path) and swaps
-to the session view:
+| | |
+|---|---|
+| PDP-11/03 with a VT52 and a Tektronix 4010 | RT-11 V4. `RUN DX0:TEKDEM` draws on the 4010 |
+| PDP-11/20 with a VT100 | RT-11 V4 |
+| PDP-11/70 with a VT100 | RT-11 V5.3 as it was delivered, and a blank disk. Press Return and answer its questions to install it on the blank disk |
 
-- **Left pane — console:** the plain-text DL11 console / ODT / debugger shell.
-  Type in the input line at the bottom and press Enter to send a line (Ctrl-C
-  in the line sends the BREAK byte). A status bar shows RUN vs `HALT — @`
-  plus the bus-cycle counter.
-- **Right pane — instructions:** a per-machine cheat sheet (built by
-  `pdp11.gui.instructions_for`): power-on PC and boot behavior for the chosen
-  machine, the attached media, the ODT command table (`<addr>/` examine,
-  `<addr>\` deposit, `G` go, `Q` quit), the debugger table when `--debug` is
-  on, and the session flags in effect.
-- **Buttons:** `BREAK (Ctrl-C)` sends the front-panel BREAK key (halts a
-  running machine into ODT, §13); `Quit` sends BREAK then closes cleanly
-  (a `--save` snapshot still lands on exit).
+They work on copies of the disks, in `my-disks/`. What you do there is kept. To begin afresh, delete
+the copy.
 
-The emulator runs on a worker thread and talks to the widgets only through
-queues, so the deterministic core is untouched; the module imports tkinter
-lazily and the headless test suite (`test_gui.py`) needs no display. On a
-machine without libtk, `--gui` exits with an actionable message. The plain
-stdio console (everything above) remains for headless/scripted use.
+**Your own** is for everything else: the machine, any number of disks and tapes, what to start from,
+the terminal, and a 4010 on a second line. *Add…* guesses the kind of a disk from its size and name;
+*Change kind* corrects it. *More options* has the rest of §2. The last system is remembered in
+`~/.eleven13_setup.json`.
+
+When the PDP-11 is switched off, by **Power off**, by closing a window, or by `Q` at the `@` prompt,
+the start window comes back.
+
+### The VT100 and the VT52
+
+| | |
+|---|---|
+| **BREAK** or Ctrl-E | stops the PDP-11 and gives the `@` prompt. `P` goes on. Ctrl-C goes to the PDP-11 |
+| Backspace | sends DEL, the VT100's DELETE and RT-11's rubout |
+| arrow keys, F1 to F4 | the arrow keys and PF1 to PF4 |
+| numeric keypad | the VT100's keypad, for the screen editors KED (VT100) and K52 (VT52) |
+| Ctrl with a digit, period, comma, minus or Return | the same, for a keyboard without a keypad |
+| **Keypad** | shows the keypad, to click on |
+| mouse | what you select is copied. Paste types it in |
+
+The window can have any size; the characters grow with it. The VT100 has the scrolling region, 80 and
+132 columns, bold, underline, blink and reverse, the line-drawing characters, large characters, and
+the VT52 mode. It does not have smooth scroll, the four lamps or a printer. Characters of double
+width are drawn with double spacing.
+
+The console and the second line look to a program like this:
+
+| | Receive status, data | Transmit status, data | Vectors |
+|---|---|---|---|
+| console | 177560, 177562 | 177564, 177566 | 60, 64 |
+| second line (4010) | 176500, 176502 | 176504, 176506 | 300, 304 |
+
+Each window has its own line, with a real line's speed. The emulator is a separate process without a
+window.
 
 ## 8. The Tektronix 4010 graphics terminal
 
 ![A surface drawn by an 11/03 on the 4010](tek4010.png)
 
 The 4010 (1972) draws lines on a storage tube: what the beam has written stays until the whole
-screen is erased. It hangs on the console's serial line, so any PDP-11 that can print can draw.
-`--console 4010` opens one as the console. It needs tkinter, like `--gui`.
+screen is erased. It hangs on a serial line, so any PDP-11 that can print can draw. It can be the console
+(`--console 4010`), or it can be on a second line beside a VT100 or VT52 (`--line2 4010`), so that
+you type on one and draw on the other.
 
-This is an 11/03 with an RK05 and a floppy disk, as it could be bought in 1975:
+The first ready-made system in the start window (§7) is an 11/03 with both. The same from the command
+line:
 
 ```sh
 cp images/RTV4RK.00 work.rk05
 cp demos/tek4010/tekdem.rx01 demo.rx01
-uv run eleven13 --machine 11/03 --rk work.rk05 --disk demo.rx01 --boot rk --console 4010
+uv run eleven13 --machine 11/03 --rk work.rk05 --disk demo.rx01 --boot rk --console vt52 --line2 4010
 ```
 
 At the `.` prompt type `RUN DX0:TEKDEM`. The demonstration draws three pictures, and lets you draw
-with the crosshair. Its source, [TEKDEM.MAC](../demos/tek4010/TEKDEM.MAC), is on the floppy too.
+with the crosshair. It draws on the second line if there is one, and else on the console. Its source, [TEKDEM.MAC](../demos/tek4010/TEKDEM.MAC), is on the floppy too.
 
-2.11BSD has programs that draw on it:
+2.11BSD has programs that draw on it, when it is the console:
 
 ```sh
 echo 0 0 1 8 2 -6 3 5 4 -4 5 3 6 -2 7 1 8 0 | spline -n 200 | graph | plot -T4013
@@ -237,8 +250,8 @@ over whatever is there. When that is full too, the terminal waits until you pres
 bar. Press PAGE before a long listing. After 90 seconds without anything new the picture is dimmed,
 to save the tube; any key brings it back.
 
-Ctrl-C is the BREAK key, as in the other consoles of this version, and stops the PDP-11 at the `@`
-prompt. When you close the window, the PDP-11 stops, and the snapshot of `--save` is written.
+When the 4010 is the console, Ctrl-E is the BREAK key, as on the VT100, and stops the PDP-11 at the
+`@` prompt. When you close the window, the PDP-11 stops, and the snapshot of `--save` is written.
 
 ### Programming it
 
@@ -255,7 +268,10 @@ upwards:
 | low x | 100 + x mod 32 | never: this one draws |
 
 RT-11 starts a new line after 80 characters, which would end graph mode, so TEKDEM writes to the
-console interface directly.
+serial interface directly.
+
+When the page is full, the 4010 takes nothing more, and the transmitter of its line does not become
+ready until the page has been erased. The console goes on working.
 
 ### With another emulator
 

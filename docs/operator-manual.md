@@ -44,11 +44,9 @@ With `--debug` (M7) the HALT shell is the extended debugger (`dbg>` prompt,
 disassembly, register/MMU/interrupt/device/container dumps, and §14 perf
 counters — see docs/user-manual.md §4 for the command list.
 
-The console output goes to the selected terminal frontend (M7, spec §8):
-`--console vt100` (default, real VT100 escape-sequence state machine),
-`vt52`, `la36` (DECwriter hardcopy — lines print on LF/FF, not on a screen),
-`odt` (plain text), or `4010` (Tektronix graphics terminal in a window). All are 7-bit ASCII devices; host keys with no 7-bit
-equivalent are dropped with a debug-log note (§8).
+The console is a window: `--console vt100` (default), `vt52`, or `4010` (Tektronix graphics
+terminal). `odt` and `la36` (DECwriter, a line at a time) are text where the emulator was started.
+See docs/user-manual.md §7. All are 7-bit ASCII devices (§8).
 
 ## 3. The 11/20 bin-load ritual (operator's writeup, spec §13)
 

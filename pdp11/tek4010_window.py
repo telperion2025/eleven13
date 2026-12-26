@@ -4,12 +4,11 @@ A window that is a Tektronix 4010, with a program at the other end of its line.
     tek4010 [--baud N] COMMAND...
 
 runs COMMAND, normally an emulator with `--console raw`, on a pseudo-terminal and
-shows what it writes. `eleven13 --console 4010` does this with eleven13 itself. The
-emulator is a separate process, so that drawing does not slow the PDP-11 down, and
-so that the Free Pascal version, which has no window of its own, can use it too.
+shows what it writes. eleven13 itself opens this window through session.py, as the
+console or beside a VT100.
 
-The line has a real line's speed. When the terminal falls behind, or is busy because
-the page is full, it stops reading, and the emulator waits.
+The line (serial_line.py) has a real line's speed. When the terminal falls behind, or is
+busy because the page is full, it stops reading, and the emulator waits.
 
 The terminal itself is pdp11/graphics/tek4010.py. Only this module knows tkinter,
 and it imports it late, so that the tests can import the module without it.
@@ -18,12 +17,9 @@ and it imports it late, so that the tests can import the module without it.
 from __future__ import annotations
 
 import argparse
-import os
-import signal
-import subprocess
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -42,6 +38,7 @@ from pdp11.graphics.tek4010 import (
     glyph_runs,
     hard_copy,
 )
+from pdp11.serial_line import Line, SecondLine
 
 if TYPE_CHECKING:  # pragma: no cover -- typing only
     import tkinter as tk
@@ -62,76 +59,11 @@ HOLD_TIME = 90.0
 CURSOR_PERIOD = 0.5
 
 
-class Line:
-    """The serial line to a program that runs on a pseudo-terminal."""
-
-    def __init__(self, command: Sequence[str]) -> None:
-        import tty  # here, because Windows has neither this nor pseudo-terminals
-
-        self._fd, slave = os.openpty()
-        tty.setraw(slave)                       # nothing may change what goes through
-        try:
-            self.process = subprocess.Popen(command, stdin=slave, stdout=slave,
-                                            start_new_session=True)
-        except OSError:
-            os.close(self._fd)
-            raise
-        finally:
-            os.close(slave)
-        os.set_blocking(self._fd, False)
-        self._unsent = b""
-        self.open = True
-
-    def send(self, data: bytes) -> None:
-        self._unsent += data
-        self.flush()
-
-    def flush(self) -> None:
-        """Pass on what the program had no room for."""
-        if self._unsent and self.open:
-            try:
-                self._unsent = self._unsent[os.write(self._fd, self._unsent):]
-            except BlockingIOError:
-                pass
-            except OSError:
-                self._unsent = b""
-
-    def receive(self, count: int) -> bytes:
-        """At most `count` bytes, without waiting. `open` turns false when the program has
-        gone and all it wrote has been read."""
-        if not self.open:
-            return b""
-        try:
-            data = os.read(self._fd, count)
-        except BlockingIOError:
-            return b""
-        except OSError:                         # Linux says so when the other end is closed
-            data = b""
-        if not data:
-            self.open = False
-        return data
-
-    def close(self, patience: float = 5.0) -> int:
-        """Hang up. The emulator then stops, and writes its snapshot if there is one to be
-        written. Returns its exit code."""
-        self.open = False
-        os.close(self._fd)
-        try:
-            code = self.process.wait(patience)
-        except subprocess.TimeoutExpired:
-            self.process.send_signal(signal.SIGTERM)
-            try:
-                code = self.process.wait(1.0)
-            except subprocess.TimeoutExpired:
-                self.process.kill()
-                code = self.process.wait()
-        return code
-
-
 class Window:
     """The screen, the keys and the clock"""
 
-    def __init__(self, root: tk.Tk, line: Line, baud: int, directory: Path) -> None:
+    def __init__(self, root: tk.Tk | tk.Toplevel, line: SecondLine, baud: int, directory: Path,
+                 widest: int | None = None) -> None:
         import tkinter as tk
 
         self._root = root
@@ -152,16 +84,15 @@ class Window:
 
         root.title("Tektronix 4010")
         root.configure(bg="#c9c4b4")
-        bar = tk.Frame(root, bg="#c9c4b4")
-        bar.pack(side=tk.BOTTOM, fill=tk.X)
-        for text, command in (("PAGE", self.page), ("RESET", self.reset),
-                              ("MAKE COPY", self.copy)):
-            tk.Button(bar, text=text, command=command, takefocus=0,
-                      highlightbackground="#c9c4b4").pack(side=tk.LEFT, padx=4, pady=4)
-        self._status = tk.Label(bar, bg="#c9c4b4", fg="#222222", anchor=tk.W)
+        self.bar = tk.Frame(root, bg="#c9c4b4")
+        self.bar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.add_button("PAGE", self.page)
+        self.add_button("RESET", self.reset)
+        self.add_button("MAKE COPY", self.copy)
+        self._status = tk.Label(self.bar, width=1, bg="#c9c4b4", fg="#222222", anchor=tk.W)
         self._status.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
         shape = (WIDTH + 2 * BORDER, HEIGHT + 2 * BORDER)
-        room = min((root.winfo_screenwidth() - 40) / shape[0],
+        room = min((widest or root.winfo_screenwidth() - 40) / shape[0],
                    (root.winfo_screenheight() - 160) / shape[1], 1.0)
         self._canvas = tk.Canvas(root, width=int(shape[0] * room), height=int(shape[1] * room),
                                  bg=GLASS, highlightthickness=0)
@@ -173,6 +104,11 @@ class Window:
         root.bind("<<Paste>>", self._paste)
         root.focus_force()
         root.after(TICK_MS, self._tick)
+
+    def add_button(self, text: str, command: Callable[[], object]) -> None:
+        import tkinter as tk
+        tk.Button(self.bar, text=text, command=command, takefocus=0,
+                  highlightbackground="#c9c4b4").pack(side=tk.LEFT, padx=4, pady=4)
 
     # -- keys and mouse ----------------------------------------------------------------
     def _key(self, event: tk.Event[tk.Misc]) -> None:
@@ -196,7 +132,12 @@ class Window:
             self.terminal.key(code)
 
     def _paste(self, _event: tk.Event[tk.Misc]) -> None:
-        text = self._root.clipboard_get().replace("\r\n", "\r").replace("\n", "\r")
+        import tkinter as tk
+        try:
+            text = self._root.clipboard_get()
+        except tk.TclError:                     # there is no text on the clipboard
+            return
+        text = text.replace("\r\n", "\r").replace("\n", "\r")
         self._line.send(text.encode("ascii", "ignore"))
 
     def _pointed(self, event: tk.Event[tk.Misc]) -> None:
@@ -380,8 +321,8 @@ def run_window(command: Sequence[str], baud: int = DEFAULT_BAUD) -> int:
     try:
         root.mainloop()
     finally:
-        code = line.close()
-    return code
+        line.close()
+    return line.wait()
 
 
 def main(argv: list[str] | None = None) -> int:

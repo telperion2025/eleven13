@@ -1,23 +1,29 @@
 	.TITLE	TEKDEM	TEKTRONIX 4010 DEMONSTRATION
 	.IDENT	/V01/
 ;
-; Draws pictures on a Tektronix 4010 that is the console terminal of a
-; PDP-11 with RT-11. It uses only the basic instruction set, so that it
-; runs on every PDP-11, the 11/03 without options included.
+; Draws pictures on a Tektronix 4010 with RT-11. The 4010 is on the second
+; serial line, a DL11 at 176500, if there is one. If not, it is the console
+; terminal. The program uses only the basic instruction set, so that it runs
+; on every PDP-11, the 11/03 without options included.
 ;
 ;	.MACRO TEKDEM
 ;	.LINK TEKDEM
 ;	.RUN TEKDEM
 ;
-; The characters go straight to the console interface. The monitor would
+; The characters go straight to the serial interface. The monitor would
 ; start a new line after 80 characters and turn form feeds into line feeds.
 ;
-	.MCALL	.TTYIN,.EXIT
+	.MCALL	.TTINR,.PRINT,.EXIT
 
 JSW	= 44			; job status word
 TTSPC	= 10000			;   keys come at once, without echo
+NOWAIT	= 100			;   and .TTINR does not wait for them
 TPS	= 177564		; console output status
 TPB	= 177566		;   and data
+RCS2	= 176500		; second line: input status
+RBF2	= 176502		;   and data
+XCS2	= 176504		;   output status
+XBF2	= 176506		;   and data
 
 BEL	= 7
 FF	= 14
@@ -30,8 +36,18 @@ US	= 37
 
 	.SBTTL	MENU
 
-START:	BIS	#TTSPC,@#JSW
-	CLR	R1			; let the monitor finish what
+START:	BIS	#TTSPC!NOWAIT,@#JSW
+	MOV	@#4,-(SP)		; is there a second line? If not,
+	MOV	#NOLINE,@#4		;   looking at it is a bus error
+	TST	@#RCS2
+	MOV	(SP)+,@#4
+	TST	SECOND
+	BEQ	2$
+	MOV	#XCS2,OUTS
+	MOV	#XBF2,OUTB
+	.PRINT	#WHERE
+	BR	MENU
+2$:	CLR	R1			; let the monitor finish what
 1$:	BIT	#100,@#TPS		;   it is printing
 	BEQ	MENU
 	DEC	R1
@@ -55,13 +71,18 @@ KEY:	JSR	PC,GETKEY
 3$:	CMP	R0,#'4
 	BNE	4$
 	JSR	PC,SKETCH
+5$:	.TTINR				; forget what was typed meanwhile
+	BCC	5$
 	BR	MENU
 4$:	BIC	#40,R0			; lower case to upper case
 	CMP	R0,#'Q
 	BNE	KEY
 	JSR	PC,ERASE
-	BIC	#TTSPC,@#JSW
+	BIC	#TTSPC!NOWAIT,@#JSW
 	.EXIT
+
+NOLINE:	CLR	SECOND			; the bus error comes here
+	RTI
 
 NEXT:	MOV	#350.,R1		; the picture is finished
 	CLR	R2
@@ -348,7 +369,9 @@ SKETCH:	JSR	PC,ERASE
 	JSR	PC,PUT
 	MOV	#SUBST,R0
 	JSR	PC,PUT
-	JSR	PC,GETKEY		; the terminal sends the key,
+7$:	JSR	PC,LINKEY		; the terminal sends the key,
+	CMP	R0,#40
+	BLT	7$
 	MOV	R0,R5
 	JSR	PC,COORD		;   x, y and a carriage return
 	MOV	R1,R4
@@ -395,7 +418,7 @@ COORD:	JSR	PC,5$			; R1 = the coordinate in two characters
 	JSR	PC,5$
 	BIS	R0,R1
 	RTS	PC
-5$:	.TTYIN
+5$:	JSR	PC,LINKEY
 	BIC	#177740,R0
 	RTS	PC
 
@@ -489,15 +512,32 @@ ERASE:	MOV	#ESC,R0
 	JSR	PC,PUT
 	MOV	#FF,R0
 
-PUT:	TSTB	@#TPS			; send the character in R0
+PUT:	TSTB	@OUTS			; send the character in R0
 	BPL	PUT
-	MOVB	R0,@#TPB
+	MOVB	R0,@OUTB
 	RTS	PC
 
-GETKEY:	.TTYIN				; R0 = the next key that prints
-	BIC	#177600,R0
+GETKEY:	.TTINR				; R0 = the next key that prints,
+	BCC	1$			;   from either terminal
+	TST	SECOND
+	BEQ	GETKEY
+	TSTB	@#RCS2
+	BPL	GETKEY
+	MOV	@#RBF2,R0
+1$:	BIC	#177600,R0
 	CMP	R0,#40
 	BLT	GETKEY
+	RTS	PC
+
+LINKEY:	TST	SECOND			; R0 = the next character from the
+	BEQ	1$			;   4010
+	TSTB	@#RCS2
+	BPL	LINKEY
+	MOV	@#RBF2,R0
+	BR	2$
+1$:	.TTINR
+	BCS	1$
+2$:	BIC	#177600,R0
 	RTS	PC
 
 	.SBTTL	ARITHMETIC
@@ -575,10 +615,16 @@ SKTXT:	.ASCII	/SPACE: LINE TO HERE   M: START A NEW LINE   /
 	.ASCIZ	/C: CIRCLE   E: ERASE   Q: MENU/
 PLUS1:	.ASCIZ	/+1/
 MINUS1:	.ASCIZ	/-1/
+WHERE:	.ASCII	/THE PICTURES ARE ON THE 4010. ITS KEYS WORK, /
+	.ASCIZ	/AND THESE DO TOO./
 OLDHY:	.BYTE	0			; what the terminal remembers
 OLDLY:	.BYTE	0			;   of the last address
 OLDHX:	.BYTE	0
 	.EVEN
+
+SECOND:	.WORD	1			; 0 if the 4010 is the console
+OUTS:	.WORD	TPS			; where its output status
+OUTB:	.WORD	TPB			;   and data are
 
 DIGIT:	.WORD	0
 CURVE:	.WORD	0

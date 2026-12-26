@@ -1,65 +1,48 @@
 """
-Optional tkinter GUI front end — the complete user interface (spec §8: the
-optional pixel/tkinter backend surface; §19.6 host-I/O boundary — this module
-and main.py/render_backend.py are the only host-I/O surfaces).
+The start window (spec §8, §19.6): which PDP-11, with what in its drives, and which
+terminals. `eleven13` without options opens it, and so does --gui.
 
-Launch with `eleven13 --gui` (no other flags needed). The window opens on a
-**setup form** where every option is chosen in the GUI:
+At the top are ready-made systems. Below, a system can be put together by hand, or a
+ready-made one can be changed. Start opens the terminals' windows (session.py), and the
+start window comes back when the PDP-11 is switched off. It remembers the last system.
 
-- machine (11/03, 11/20, 11/70, 11/94) — pre-selected if --machine was given
-- RAM size (octal words), disk/RK/RL/RP/tape/paper-tape images (browse + add,
-  repeatable), boot ROM, snapshot save/restore files
-- checkboxes: --throttle, --debug, --vt11; power-fail/restore cycle entries
+What a person chooses is a Setup. It becomes a command line, which main.py reads as if it
+had been typed, so there is one place where options are checked.
 
-**Start** assembles the machine from the form (via setup_to_argv → the normal
-arg parser, so CLI and GUI share one validation path) and swaps to the
-session view:
-
-- **console pane** (left): the plain-text DL11 console + ODT/debugger shell.
-  Type in the input line at the bottom, Enter sends a line; the BREAK button
-  sends Ctrl-C (0o003, the front-panel BREAK key, §13); Quit closes cleanly.
-- **instructions pane** (right): the per-machine "what to do now" cheat sheet
-  from instructions_for() — power-on/boot, attached media, ODT table,
-  debugger table with --debug, active flags.
-
-Threading model: tkinter is not thread-safe, so the emulator runs on a
-worker thread and talks to the widgets only through two queue.Queue pipes
-(TkGuiBackend). The Tk main loop polls the output queue with after().
-tkinter is imported lazily inside run_gui() so importing this module (and
-the test suite on headless CI) never requires a display or libtk.
-
-tkinter ships with CPython on macOS/Windows; on Linux install the system
-tk package (e.g. python3-tk). No PyPI dependency is added — the core stays
-stdlib-only (§18.1). The plain stdio console remains available headless
-(without --gui) for scripts/CI.
+tkinter is imported late, so that importing this module, and most of the tests, need
+neither it nor a screen.
 """
 
 from __future__ import annotations
 
 import json
 import os
-import queue
-import threading
-import time
+import shlex
+import shutil
 from argparse import Namespace
-from functools import partial
-from typing import TYPE_CHECKING
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
-from pdp11.board import SystemBoard
 from pdp11.config.profiles import PROFILES, CpuCap, MachineProfile
-from pdp11.control.boot import BOOT_DEVICES
-from pdp11.errors import EmulationError
-from pdp11.graphics.render_backend import RenderBackend
-from pdp11.graphics.terminal import ConsoleTerminal
+from pdp11.disk_images.container import (
+    RK05_SECTOR,
+    RK05_SECTORS,
+    RL02_SECTORS,
+    RL_SECTOR,
+    RX01_SECTOR,
+    RX01_SECTORS,
+)
 
 if TYPE_CHECKING:  # pragma: no cover — typing only
     import tkinter as tk
 
-BREAK_BYTE = 0o003  # Ctrl-C / BREAK key (§13)
-RECENT_PLACEHOLDER = "Recent…"
-NO_BOOT = "(no: power-on default)"
-CONSOLE_PANE = "text console"
-CONSOLE_4010 = "Tektronix 4010 graphics terminal"
+    from pdp11.session import Terminals
+
+REPOSITORY = Path(__file__).resolve().parent.parent
+MY_DISKS = REPOSITORY / "my-disks"              # the copies that ready-made systems write to
+SETUP_FILE = os.path.expanduser("~/.eleven13_setup.json")
 
 
 def gui_available() -> bool:
@@ -77,6 +60,7 @@ ODT console (the `@` prompt) — all numbers OCTAL:
   <addr>/      examine word at <addr> (e.g. 1000/)
   <addr>\\      deposit: type the address, press Enter, then type the value
   G [addr]     run from <addr> (default: current address)
+  P            proceed from where the PDP-11 stopped
   Q            quit the emulator
   (Enter)      re-examine the current address
   bad input    -> "?" (ODT never crashes on a typo)
@@ -92,23 +76,33 @@ Extended debugger (`dbg>` prompt, --debug) — an ODT superset:
   ?         help
 """
 
+KEYS_HELP = """\
+  BREAK or Ctrl-E    stops the PDP-11 and gives the `@` prompt; P goes on
+  Backspace          sends DEL, the RUBOUT key
+  F1 to F4           PF1 to PF4
+  numeric keypad     the VT100's keypad, for the screen editors KED and K52.
+                     Without one: the Keypad button, or Ctrl with a digit,
+                     period, comma, minus or Return
+  mouse              what you select is copied
+"""
+
 BOOT_HELP = {
     "11/03": """\
 Power-on: CPU starts at 173000 (boot ROM). With an RX01 image attached
 (256256-byte .img), an RK05 or an RL01/02, pick "Boot from" (--boot) in the
-setup form to start RT-11 directly. Press BREAK (or Ctrl-C in the input line)
-to drop into ODT; `G 173000` resumes the boot ROM.
+start window to start RT-11 directly. BREAK drops into ODT; `G 173000`
+starts the boot ROM again.
 """,
     "11/20": """\
 Power-on: NO boot ROM — CPU starts at 000000 with RAM clear, exactly like
 the real KD11-B. Either attach an RK05 image and pick "Boot from: rk"
-(--boot rk) in the setup form, or toggle in a bootstrap by hand (see ODT
+(--boot rk) in the start window, or toggle in a bootstrap by hand (see ODT
 deposit below). `G` alone runs the HALT (000000) already at 000000, which
 just returns you to `@`.
 """,
     "11/70": """\
 Power-on: built-in bootstrap at 173000 (non-authentic — supply a real M9312
-PROM in the setup form to run genuine 173000-series boot code). The MMU is
+PROM in the start window to run genuine 173000-series boot code). The MMU is
 OFF until boot code sets MMR0 MME. On halt the console shows `^ address`
 first (the 11/70 front-panel display). Attach an RL02, RP06 or tape image and
 pick it under "Boot from" (--boot) to start an operating system directly.
@@ -119,133 +113,6 @@ Power-on: J-11 console boot PROM at 173000, `^ address` halt display, Q22-CD
 .tap (TQK11 MSCP at 174500).
 """,
 }
-
-
-def instructions_for(profile: MachineProfile, args: Namespace) -> str:
-    """The right-hand 'what to do now' panel: machine facts, attached media,
-    boot instructions, and the ODT(/debugger) cheat sheet. Pure text — unit
-    tested headless (no tkinter needed)."""
-    lines: list[str] = []
-    lines.append(f"eleven13 — PDP-{profile.key} ({profile.cpu_name})")
-    lines.append(f"bus: {profile.bus.name}, physical: {profile.physical_bits} bits, "
-                 f"MMU: {'yes' if profile.has_mmu else 'no'}, "
-                 f"FPU: {'yes' if profile.has_fpu else 'no'}, "
-                 f"FIS: {'yes' if profile.has_fis else 'no'}, CIS: "
-                 f"{'yes' if profile.has(CpuCap.CIS) else 'no'}")
-    lines.append("")
-    lines.append("QUICK START")
-    lines.append("1. Watch the console pane (left). The machine starts running")
-    lines.append("   immediately at its power-on PC — see below.")
-    lines.append("2. When you see the `@` prompt (ODT), type a command in the")
-    lines.append("   input line at the bottom and press Enter.")
-    lines.append("3. BREAK button = front-panel BREAK (Ctrl-C): halts a running")
-    lines.append("   machine into ODT. Quit = clean exit (saves the snapshot file")
-    lines.append("   if one was set in the setup form, §15).")
-    lines.append("")
-    media: list[str] = []
-    for flag in ("disk", "rk", "rl", "rp", "tape", "tu", "papertape"):
-        for p in (getattr(args, flag, None) or []):
-            media.append(f"  --{flag} {p}")
-    if getattr(args, "boot", None):
-        media.append(f"  --boot {args.boot} (boots straight from that disk or tape)")
-    if getattr(args, "bootrom", None):
-        media.append(f"  --bootrom {args.bootrom}")
-    if media:
-        lines.append("ATTACHED MEDIA")
-        lines.extend(media)
-    else:
-        lines.append("ATTACHED MEDIA (none — set them in the setup form)")
-    lines.append("")
-    lines.append("BOOT / POWER-ON")
-    lines.append(BOOT_HELP[profile.key].rstrip())
-    lines.append("")
-    lines.append("CONSOLE COMMANDS")
-    lines.append(ODT_HELP.rstrip())
-    if getattr(args, "debug", False):
-        lines.append("")
-        lines.append(DEBUGGER_HELP.rstrip())
-    lines.append("")
-    lines.append("SESSION FLAGS IN EFFECT")
-    flags = []
-    if getattr(args, "throttle", False):
-        flags.append("--throttle (real-machine speed)")
-    if getattr(args, "save", None):
-        flags.append(f"--save {args.save} (snapshot on exit, §15)")
-    if getattr(args, "restore", None):
-        flags.append(f"--restore {args.restore}")
-    if getattr(args, "powerfail", None) is not None:
-        flags.append(f"--powerfail {args.powerfail} (vector 000024, §5.5)")
-    if getattr(args, "powerrestore", None) is not None:
-        flags.append(f"--powerrestore {args.powerrestore}")
-    if getattr(args, "vt11", False):
-        flags.append("--vt11 (vector display at 176600)")
-    if getattr(args, "memory", None) is not None:
-        flags.append(f"--memory {args.memory:o} words")
-    lines.append("  " + (", ".join(flags) if flags else "(defaults: full speed)"))
-    lines.append("")
-    lines.append("MORE HELP")
-    lines.append("  docs/user-manual.md    — full CLI reference")
-    lines.append("  docs/operator-manual.md — per-machine power-on/boot behavior")
-    lines.append("  DESIGN.md              — the binding specification")
-    return "\n".join(lines) + "\n"
-
-
-def setup_to_argv(*, machine: str, memory: str = "", disks: list[str] | None = None,
-                  rks: list[str] | None = None, rls: list[str] | None = None,
-                  rps: list[str] | None = None,
-                  tapes: list[str] | None = None, tus: list[str] | None = None,
-                  paper_tapes: list[str] | None = None, bootrom: str = "",
-                  boot: str = "", console: str = "",
-                  throttle: bool = False, debug: bool = False, vt11: bool = False,
-                  save: str = "", restore: str = "",
-                  powerfail: tuple[bool, str] = (False, ""),
-                  powerrestore: tuple[bool, str] = (False, "")) -> list[str]:
-    """Map the setup-form fields to the normal CLI argv, so the GUI and the
-    stdio console share one parsing/validation path (spec §4.1). Pure
-    function — unit tested headless. Octal fields are passed through as
-    strings (the parser reads them as octal, §10.1)."""
-    argv = ["--machine", machine, "--gui"]
-    if memory.strip():
-        argv += ["--memory", memory.strip()]
-    for d in disks or []:
-        argv += ["--disk", d]
-    for k in rks or []:
-        argv += ["--rk", k]
-    for r in rls or []:
-        argv += ["--rl", r]
-    for r in rps or []:
-        argv += ["--rp", r]
-    for t in tapes or []:
-        argv += ["--tape", t]
-    for t in tus or []:
-        argv += ["--tu", t]
-    for p in paper_tapes or []:
-        argv += ["--papertape", p]
-    if bootrom.strip():
-        argv += ["--bootrom", bootrom.strip()]
-    if boot:
-        argv += ["--boot", boot]
-    if console:
-        argv += ["--console", console]
-    if save.strip():
-        argv += ["--save", save.strip()]
-    if restore.strip():
-        argv += ["--restore", restore.strip()]
-    if throttle:
-        argv.append("--throttle")
-    if debug:
-        argv.append("--debug")
-    if vt11:
-        argv.append("--vt11")
-    if powerfail[0]:
-        argv.append("--powerfail")
-        if powerfail[1].strip():
-            argv.append(powerfail[1].strip())
-    if powerrestore[0]:
-        argv.append("--powerrestore")
-        if powerrestore[1].strip():
-            argv.append(powerrestore[1].strip())
-    return argv
 
 
 RECENTS_FILE = os.path.expanduser("~/.eleven13_recent_images.json")
@@ -282,365 +149,452 @@ def add_recent(path: str, recents_file: str = RECENTS_FILE,
     return recent
 
 
-class _GuiCtx:
-    """Mutable session context shared between the Tk main thread and the
-    emulator worker thread (plain attributes; Tk widgets are only touched on
-    the main thread, queues are thread-safe)."""
+def instructions_for(profile: MachineProfile, args: Namespace) -> str:
+    """What the Help button shows: the machine, its media, how it starts, the keys, and
+    the console monitor."""
+    def yes(has: bool) -> str:
+        return "yes" if has else "no"
 
-    def __init__(self) -> None:
-        self.backend: TkGuiBackend | None = None
-        self.board: SystemBoard | None = None
-        self.code = 0
-        self.done = True
-        self.started = False
-        self.argv_4010: list[str] = []         # set when a Tektronix 4010 takes over
+    lines = [f"PDP-{profile.key} ({profile.cpu_name})",
+             f"bus: {profile.bus.name}, physical: {profile.physical_bits} bits, "
+             f"MMU: {yes(profile.has_mmu)}, FPU: {yes(profile.has_fpu)}, "
+             f"FIS: {yes(profile.has_fis)}, CIS: {yes(profile.has(CpuCap.CIS))}",
+             "", "KEYS", KEYS_HELP.rstrip(), ""]
+    media = [f"  --{flag} {path}" for flag in MEDIA for path in getattr(args, flag) or []]
+    if args.boot:
+        media.append(f"  --boot {args.boot} (it starts from that disk or tape)")
+    if args.bootrom:
+        media.append(f"  --bootrom {args.bootrom}")
+    lines += ["ATTACHED MEDIA", *(media or ["  (none)"]), "",
+              "BOOT / POWER-ON", BOOT_HELP[profile.key].rstrip(), "",
+              "THE CONSOLE MONITOR", ODT_HELP.rstrip()]
+    if args.debug:
+        lines += ["", DEBUGGER_HELP.rstrip()]
+    flags = [f"--{name}" for name in ("throttle", "vt11") if getattr(args, name)]
+    flags += [f"--{name} {getattr(args, name)}"
+              for name in ("line2", "save", "restore", "powerfail", "powerrestore")
+              if getattr(args, name) is not None]
+    if args.memory is not None:
+        flags.append(f"--memory {args.memory:o} words")
+    if flags:
+        lines += ["", "OTHER OPTIONS", "  " + ", ".join(flags)]
+    lines += ["", "MORE HELP", "  docs/user-manual.md, docs/operator-manual.md"]
+    return "\n".join(lines) + "\n"
 
 
-class TkGuiBackend(RenderBackend):
-    """RenderBackend over two queue.Queue pipes — safe to call from the
-    emulator worker thread; the Tk main thread only touches the queues (via
-    push_input/drain_output/close) and the widgets. Constructing it needs no
-    tkinter, so the queue logic is unit-testable headless."""
+# -- what can be chosen --------------------------------------------------------------
 
-    def __init__(self) -> None:
-        self._in: queue.Queue[int] = queue.Queue()
-        self._out: queue.Queue[int] = queue.Queue()
-        self._closed = False
-        self._lock = threading.Lock()
+# Options for media, with what the window calls them
+MEDIA = {"disk": "Disk, by its size", "rk": "RK05 disk", "rl": "RL01 or RL02 disk",
+         "rp": "RP or RM disk", "tape": "Magnetic tape", "tu": "Magnetic tape on a TU45",
+         "papertape": "Paper tape"}
+BOOT_NAMES = {"": "nothing: as when switched on", "rx": "RX01 floppy", "rk": "RK05",
+              "rl": "RL01 or RL02", "rp": "RP or RM disk", "mt": "tape (TM11)",
+              "mm": "tape (TU45)"}
+TERMINALS = {"vt100": "DEC VT100 (1978)", "vt52": "DEC VT52 (1975)",
+             "4010": "Tektronix 4010 graphics terminal (1972)"}
 
-    # --- called from the Tk main thread -----------------------------------
-    def push_input(self, data: bytes) -> None:
-        """Feed host key bytes (input line, BREAK button) to the emulator."""
-        for b in data:
-            if b <= 0o177:
-                self._in.put(b)
 
-    def drain_output(self) -> list[int]:
-        """All guest output bytes pending display (called from after() poll)."""
-        out: list[int] = []
-        while True:
+@dataclass
+class Setup:
+    """One PDP-11, as chosen in the start window. The numbers are octal, as text."""
+
+    machine: str = "11/03"
+    memory: str = ""
+    media: list[tuple[str, str]] = field(default_factory=list)      # option, path
+    boot: str = ""
+    console: str = "vt100"
+    second_4010: bool = False
+    baud: str = ""
+    engine: str = "auto"
+    bootrom: str = ""
+    switches: str = ""
+    save: str = ""
+    restore: str = ""
+    powerfail: str = ""
+    powerrestore: str = ""
+    throttle: bool = False
+    debug: bool = False
+    vt11: bool = False
+    more: str = ""                  # other options, as on a command line
+
+    def argv(self) -> list[str]:
+        """The same as a command line"""
+        argv = ["--machine", self.machine]
+        for option, path in self.media:
+            argv += ["--" + option, path]
+        for name in ("memory", "boot", "console", "baud", "engine", "bootrom", "switches", "save",
+                     "restore", "powerfail", "powerrestore"):
+            value = getattr(self, name).strip()
+            if value:
+                argv += ["--" + name, value]
+        if self.second_4010 and self.console != "4010":
+            argv += ["--line2", "4010"]
+        argv += ["--" + name for name in ("throttle", "debug", "vt11") if getattr(self, name)]
+        return argv + shlex.split(self.more)
+
+
+def setup_from(args: Namespace) -> Setup:
+    """The options that came with --gui, to begin with"""
+    def octal(value: int | None) -> str:
+        return "" if value is None else f"{value:o}"
+
+    return Setup(
+        machine=args.machine, memory=octal(args.memory),
+        media=[(option, path) for option in MEDIA for path in getattr(args, option) or []],
+        boot=args.boot or "", console=args.console if args.console in TERMINALS else "vt100",
+        second_4010=args.line2 == "4010", baud=str(args.baud or ""), engine=args.engine,
+        bootrom=args.bootrom or "", switches=octal(args.switches or None), save=args.save or "",
+        restore=args.restore or "", powerfail=args.powerfail or "",
+        powerrestore=args.powerrestore or "", throttle=args.throttle, debug=args.debug,
+        vt11=args.vt11, more=shlex.join(["--config", args.config]) if args.config else "")
+
+
+def load_setup(path: str = SETUP_FILE) -> Setup | None:
+    """The system that was started last, or None"""
+    try:
+        with open(path, encoding="utf-8") as file:
+            data = json.load(file)
+        setup = Setup(**data)
+        setup.media = [(str(option), str(name)) for option, name in setup.media if option in MEDIA]
+        known = Setup()
+        if (setup.machine in PROFILES and setup.console in TERMINALS and setup.boot in BOOT_NAMES
+                and all(isinstance(value, type(getattr(known, name)))
+                        for name, value in asdict(setup).items())):
+            return setup
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def save_setup(setup: Setup, path: str = SETUP_FILE) -> None:
+    try:
+        with open(path, "w", encoding="utf-8") as file:
+            json.dump(asdict(setup), file, indent=1)
+    except OSError:
+        pass                        # then it is not remembered
+
+
+def guess_media(path: str) -> str:
+    """The option for a file that is to be attached, from its name and size"""
+    name = path.lower()
+    if name.endswith((".tap", ".tpc")):
+        return "tape"
+    if name.endswith((".pt", ".ptap", ".bic")):
+        return "papertape"
+    try:
+        size = os.path.getsize(path)
+    except OSError:
+        size = 0
+    if size == RX01_SECTOR * RX01_SECTORS:
+        return "disk"
+    if ".rl" in name or "rtv5rl" in name:
+        return "rl"
+    if size <= RK05_SECTORS * RK05_SECTOR:
+        return "rk"
+    if size <= RL02_SECTORS * RL_SECTOR:
+        return "rl"
+    return "rp"
+
+
+# -- ready-made systems --------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ReadyMade:
+    name: str
+    description: str
+    setup: Setup                    # its media are names in MY_DISKS
+    originals: dict[str, str]       # name in MY_DISKS: what it is a copy of, or "" if blank
+
+
+READY_MADE = (
+    ReadyMade("PDP-11/03 with a VT52 and a Tektronix 4010",
+              "RT-11 V4. Type RUN DX0:TEKDEM at the dot to draw on the 4010.",
+              Setup("11/03", media=[("rk", "rt11-v4.rk05"), ("disk", "tekdem.rx01")], boot="rk",
+                    console="vt52", second_4010=True),
+              {"rt11-v4.rk05": "images/RTV4RK.00", "tekdem.rx01": "demos/tek4010/tekdem.rx01"}),
+    ReadyMade("PDP-11/20 with a VT100",
+              "RT-11 V4. Type HELP at the dot, or RUN KED for the screen editor.",
+              Setup("11/20", media=[("rk", "rt11-v4.rk05")], boot="rk"),
+              {"rt11-v4.rk05": "images/RTV4RK.00"}),
+    ReadyMade("PDP-11/70 with a VT100",
+              "RT-11 V5.3 as it was delivered, with a second, blank disk to install it on.",
+              Setup("11/70", memory="400000",
+                    media=[("rl", "rt11-v5.3.rl02"), ("rl", "blank.rl02")], boot="rl"),
+              {"rt11-v5.3.rl02": "images/RTV5RL.03", "blank.rl02": ""}),
+)
+
+
+def prepare(system: ReadyMade, disks: Path = MY_DISKS) -> Setup:
+    """Its setup, with copies of its disks where they are not there yet. The PDP-11 writes to
+    the copies, and they are kept."""
+    disks.mkdir(exist_ok=True)
+    for name, original in system.originals.items():
+        if original and not (disks / name).exists():
+            shutil.copyfile(REPOSITORY / original, disks / name)
+    return replace(system.setup, media=[(option, str(disks / name))
+                                        for option, name in system.setup.media])
+
+
+# -- the window ----------------------------------------------------------------------
+
+class StartWindow:
+    def __init__(self, root: tk.Tk, setup: Setup) -> None:
+        import tkinter as tk
+        from tkinter import ttk
+
+        self._root = root
+        self._media: list[tuple[str, str]] = []
+        self.terminals: Terminals | None = None
+        self._text: dict[str, tk.StringVar] = {}
+        self._flags: dict[str, tk.BooleanVar] = {}
+        root.title("eleven13")
+        root.protocol("WM_DELETE_WINDOW", root.quit)
+        page = ttk.Frame(root, padding=14)
+        page.pack(fill=tk.BOTH, expand=True)
+        page.columnconfigure(0, weight=1)
+
+        self._ready = ready = ttk.LabelFrame(page, text="Ready-made systems", padding=10)
+        ready.grid(row=0, sticky="ew")
+        ready.columnconfigure(0, weight=1)
+        for row, system in enumerate(READY_MADE):
+            ttk.Label(ready, text=system.name).grid(row=2 * row, column=0, sticky="w")
+            ttk.Label(ready, text=system.description, foreground="#777777").grid(
+                row=2 * row + 1, column=0, sticky="w", pady=(0, 8))
+            ttk.Button(ready, text="Start", command=self._starter(system)).grid(
+                row=2 * row, column=1, rowspan=2, padx=(12, 0))
+
+        own = ttk.LabelFrame(page, text="Your own", padding=10)
+        own.grid(row=1, sticky="ew", pady=(12, 0))
+        own.columnconfigure(1, weight=1)
+        self._choice(own, 0, "Machine", "machine", {name: f"PDP-{name}" for name in PROFILES})
+        ttk.Label(own, text="Disks and tapes").grid(row=1, column=0, sticky="nw", pady=3)
+        self._drives = ttk.Treeview(own, columns=("kind", "file"), show="headings", height=4,
+                                    selectmode="browse")
+        self._drives.heading("kind", text="Kind", anchor="w")
+        self._drives.heading("file", text="File", anchor="w")
+        self._drives.column("kind", width=170, stretch=False)
+        self._drives.column("file", width=420)
+        self._drives.grid(row=1, column=1, sticky="ew", pady=3)
+        buttons = ttk.Frame(own)
+        buttons.grid(row=2, column=1, sticky="w")
+        ttk.Button(buttons, text="Add…", command=self._add).pack(side=tk.LEFT)
+        ttk.Button(buttons, text="New blank disk…", command=self._add_blank).pack(side=tk.LEFT)
+        self._recent = tk.Menu(root, tearoff=False)
+        recent = ttk.Menubutton(buttons, text="Recent", menu=self._recent)
+        recent.pack(side=tk.LEFT)
+        self._kind = tk.Menu(root, tearoff=False)
+        for option, name in MEDIA.items():
+            self._kind.add_command(label=name, command=self._kind_setter(option))
+        ttk.Menubutton(buttons, text="Change kind", menu=self._kind).pack(side=tk.LEFT)
+        ttk.Button(buttons, text="Remove", command=self._remove).pack(side=tk.LEFT)
+        self._choice(own, 3, "Start from", "boot", BOOT_NAMES)
+        self._choice(own, 4, "Terminal", "console", TERMINALS)
+        self._flag(own, "second_4010", "and a Tektronix 4010 on a second line").grid(
+            row=5, column=1, sticky="w")
+        self._more_shown = tk.BooleanVar()
+        ttk.Checkbutton(own, text="More options", variable=self._more_shown,
+                        command=self._show_more).grid(row=6, column=0, sticky="w", pady=(8, 0))
+        self._more = ttk.Frame(own)
+        self._fill_more(self._more)
+
+        bottom = ttk.Frame(page)
+        bottom.grid(row=2, sticky="ew", pady=(12, 0))
+        ttk.Button(bottom, text="Start", command=self._start_own, default="active").pack(
+            side=tk.RIGHT)
+        ttk.Button(bottom, text="Quit", command=root.quit).pack(side=tk.RIGHT)
+        root.bind("<Return>", lambda _event: self._start_own())
+        self.show(setup)
+
+    # -- making the form -----------------------------------------------------------------
+    def _choice(self, frame: Any, row: int, label: str, name: str, choices: dict[str, str]) -> None:
+        """A list to choose from. The variable holds the option's value, not its description."""
+        import tkinter as tk
+        from tkinter import ttk
+
+        variable = self._text[name] = tk.StringVar()
+        ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=3)
+        box = ttk.Combobox(frame, values=list(choices.values()), state="readonly", width=44)
+        box.grid(row=row, column=1, sticky="w", pady=3)
+        values = list(choices)
+        box.bind("<<ComboboxSelected>>", lambda _event: variable.set(values[box.current()]))
+        variable.trace_add("write", lambda *_: box.current(values.index(variable.get())))
+
+    def _flag(self, frame: Any, name: str, label: str) -> Any:
+        import tkinter as tk
+        from tkinter import ttk
+
+        self._flags[name] = tk.BooleanVar()
+        return ttk.Checkbutton(frame, text=label, variable=self._flags[name])
+
+    def _fill_more(self, frame: Any) -> None:
+        import tkinter as tk
+        from tkinter import filedialog, ttk
+
+        from pdp11.session import BAUD_RATES
+
+        self._choice(frame, 0, "Speed of the line to the 4010,\nor else to the terminal", "baud",
+                     {"": "usual", **{str(rate): f"{rate} baud" for rate in BAUD_RATES}})
+        self._choice(frame, 1, "Emulator", "engine",
+                     {"auto": "the fast one, if it has been built", "python": "Python",
+                      "pascal": "Free Pascal (fast)"})
+        entries = (("memory", "Memory in words, octal", None),
+                   ("switches", "Console switches, octal", None),
+                   ("bootrom", "Boot PROM image", filedialog.askopenfilename),
+                   ("restore", "Go on from the snapshot", filedialog.askopenfilename),
+                   ("save", "Write a snapshot at the end", filedialog.asksaveasfilename),
+                   ("powerfail", "Power failure after cycles, octal", None),
+                   ("powerrestore", "Power back after cycles, octal", None),
+                   ("more", "Options, as for the command line", None))
+        for row, (name, label, dialog) in enumerate(entries, 2):
+            variable = self._text[name] = tk.StringVar()
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 12), pady=2)
+            ttk.Entry(frame, textvariable=variable, width=46).grid(row=row, column=1, sticky="w")
+            if dialog is not None:
+                ttk.Button(frame, text="Choose…", command=self._chooser(variable, dialog)).grid(
+                    row=row, column=2)
+        for row, (name, label) in enumerate((
+                ("throttle", "As slow as the real machine"),
+                ("debug", "Debugger when the PDP-11 stops"),
+                ("vt11", "VT11 display processor")), 2 + len(entries)):
+            self._flag(frame, name, label).grid(row=row, column=1, sticky="w")
+
+    def _show_more(self) -> None:
+        if self._more_shown.get():
+            self._ready.grid_remove()           # there is not room for everything
+            self._more.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(6, 0))
+        else:
+            self._more.grid_remove()
+            self._ready.grid()
+
+    @staticmethod
+    def _chooser(variable: tk.StringVar, dialog: Callable[[], str]) -> Callable[[], None]:
+        def choose() -> None:
+            path = dialog()
+            if path:
+                variable.set(path)
+        return choose
+
+    # -- the drives ------------------------------------------------------------------------
+    def _show_media(self) -> None:
+        self._drives.delete(*self._drives.get_children())
+        for number, (option, path) in enumerate(self._media):
+            self._drives.insert("", "end", iid=str(number), values=(MEDIA[option], path))
+        self._recent.delete(0, "end")
+        for path in load_recent():
+            self._recent.add_command(label=path, command=self._adder(path))
+
+    def _attach(self, path: str, option: str = "") -> None:
+        self._media.append((option or guess_media(path), path))
+        self._show_media()
+
+    def _adder(self, path: str) -> Callable[[], None]:
+        return lambda: self._attach(path)
+
+    def _add(self) -> None:
+        from tkinter import filedialog
+        for path in filedialog.askopenfilenames(title="Disk and tape images"):
+            self._attach(path)
+
+    def _add_blank(self) -> None:
+        """A file that does not exist becomes a blank disk when the PDP-11 starts."""
+        from tkinter import filedialog, messagebox
+        path = filedialog.asksaveasfilename(title="A new blank RL02 disk", confirmoverwrite=False,
+                                            defaultextension=".rl02")
+        if path and os.path.exists(path):
+            messagebox.showinfo("eleven13", "That file exists. It was not changed. "
+                                "Use Add… to attach it.")
+        elif path:
+            self._attach(path, "rl")
+
+    def _selected(self) -> int | None:
+        selection = self._drives.selection()
+        return int(selection[0]) if selection else None
+
+    def _kind_setter(self, option: str) -> Callable[[], None]:
+        def change() -> None:
+            number = self._selected()
+            if number is not None:
+                self._media[number] = (option, self._media[number][1])
+                self._show_media()
+        return change
+
+    def _remove(self) -> None:
+        number = self._selected()
+        if number is not None:
+            del self._media[number]
+            self._show_media()
+
+    # -- the setup ---------------------------------------------------------------------------
+    def show(self, setup: Setup) -> None:
+        for name, variable in self._text.items():
+            variable.set(getattr(setup, name))
+        for name, flag in self._flags.items():
+            flag.set(getattr(setup, name))
+        self._media = list(setup.media)
+        self._show_media()
+
+    def setup(self) -> Setup:
+        chosen: dict[str, Any] = {name: variable.get()
+                                  for name, variable in (self._text | self._flags).items()}
+        return Setup(media=list(self._media), **chosen)
+
+    # -- starting ------------------------------------------------------------------------------
+    def _starter(self, system: ReadyMade) -> Callable[[], None]:
+        def start() -> None:
             try:
-                out.append(self._out.get_nowait())
-            except queue.Empty:
-                return out
+                setup = prepare(system)
+            except OSError as error:
+                self._complain(f"The disks cannot be copied: {error}")
+                return
+            self.show(setup)
+            self.start(setup)
+        return start
 
-    def close(self) -> None:
-        """Window closed / Quit: host input is exhausted once the queue drains."""
-        with self._lock:
-            self._closed = True
+    def _start_own(self) -> None:
+        self.start(self.setup())
 
-    # --- RenderBackend interface, called from the emulator worker thread ---
-    def getch(self) -> int | None:
+    def _complain(self, message: str) -> None:
+        from tkinter import messagebox
+        messagebox.showerror("eleven13", message, parent=self._root)
+
+    def start(self, setup: Setup) -> None:
+        from pdp11.main import session_from_arguments
+        from pdp11.session import Terminals
+
+        argv = setup.argv()
         try:
-            return self._in.get_nowait()
-        except queue.Empty:
-            return None
+            session = session_from_arguments(argv)
+            terminals = Terminals(self._root, session, self._ended)
+        except (ValueError, OSError) as error:
+            self._complain(str(error))
+            return
+        save_setup(setup)
+        for _, path in setup.media:
+            add_recent(path)
+        self.terminals = terminals
+        self._root.withdraw()
 
-    def putch(self, byte: int) -> None:
-        self._out.put(byte & 0o177)
-
-    def flush(self) -> None:
-        pass  # the Tk side polls drain_output() via after()
-
-    def wait(self) -> bool:
-        time.sleep(0.02)
-        return True
-
-    def at_eof(self) -> bool:
-        with self._lock:
-            return self._closed and self._in.empty()
+    def _ended(self, message: str) -> None:
+        self.terminals = None
+        self._show_media()                      # the list of recent ones has changed
+        self._root.deiconify()
+        if message:
+            self._complain(message[-2000:])
 
 
 def run_gui(args: Namespace) -> int:
-    """Launch the tkinter front end. Opens the setup form (pre-filled from any
-    CLI flags already given), then on Start assembles the machine and runs it
-    in the session view. Blocks until the session ends; returns the emulator
-    exit code. Imports tkinter lazily; raises SystemExit with an actionable
-    message when libtk/display is missing."""
-    try:
-        import tkinter as tk
-        from tkinter import filedialog
-    except ImportError as exc:
-        raise SystemExit(
-            "eleven13 --gui needs stdlib tkinter (libtk). On Linux install the "
-            "system package (e.g. apt install python3-tk); on macOS/Windows it "
-            "ships with Python. Without --gui the plain stdio console works "
-            "everywhere."
-        ) from exc
+    """Show the start window until it is closed. Returns the exit code."""
+    from pdp11.session import open_root
 
-    from pdp11.control.debugger import crash_dump
-    from pdp11.main import _oct_cycles, assemble, build_arg_parser, main, run
-
-    root = tk.Tk()
-    root.title("eleven13 — setup")
-    root.minsize(760, 560)
-
-    ctx = _GuiCtx()
-
-    # ------------------------- setup form ----------------------------------
-    form = tk.Frame(root, padx=8, pady=8)
-    form.pack(fill=tk.BOTH, expand=True)
-
-    tk.Label(form, text="eleven13 — machine setup", font=("Helvetica", 14, "bold")).grid(
-        row=0, column=0, columnspan=4, sticky=tk.W, pady=(0, 8))
-
-    machine_var = tk.StringVar(value=args.machine or sorted(PROFILES)[0])
-    tk.Label(form, text="Machine:").grid(row=1, column=0, sticky=tk.W)
-    tk.OptionMenu(form, machine_var, *sorted(PROFILES)).grid(row=1, column=1, sticky=tk.W)
-
-    memory_var = tk.StringVar(value=f"{args.memory:o}" if args.memory is not None else "")
-    tk.Label(form, text="RAM size (octal words, blank = profile max):").grid(
-        row=2, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=memory_var, width=14).grid(row=2, column=1, sticky=tk.W)
-
-    def media_row(row: int, label: str, initial: list[str] | None) -> tk.Listbox:
-        tk.Label(form, text=label).grid(row=row, column=0, sticky=tk.NW)
-        lb = tk.Listbox(form, height=3, width=52)
-        lb.grid(row=row, column=1, columnspan=2, sticky=tk.W)
-        for item in initial or []:
-            lb.insert(tk.END, item)
-        return lb
-
-    disk_lb = media_row(3, "Disk images (--disk):", args.disk)
-    rk_lb = media_row(4, "RK05 images, any length (--rk):", args.rk)
-    rl_lb = media_row(5, "RL01/RL02 images (--rl):", args.rl)
-    rp_lb = media_row(6, "RP04/RP06/RP07 images (--rp):", args.rp)
-    tape_lb = media_row(7, "Magtapes .tap, .tpc (--tape):", args.tape)
-    tu_lb = media_row(8, "TU45 magtapes, 11/70 (--tu):", args.tu)
-    pt_lb = media_row(9, "Paper tapes .pt (--papertape):", args.papertape)
-
-    def add_to(lb: tk.Listbox, title: str) -> None:
-        path = filedialog.askopenfilename(title=title)
-        if path:
-            lb.insert(tk.END, path)
-
-    def remove_from(lb: tk.Listbox) -> None:
-        selection = lb.curselection()  # type: ignore[no-untyped-call]  # typeshed gap
-        for i in reversed(selection):
-            lb.delete(i)
-
-    def add_recent_to(lb: tk.Listbox, var: tk.StringVar) -> None:
-        choice = var.get()
-        if choice and choice != RECENT_PLACEHOLDER:
-            if choice not in list(lb.get(0, tk.END)):
-                lb.insert(tk.END, choice)
-        var.set(RECENT_PLACEHOLDER)
-
-    def recent_handler(lb: tk.Listbox, var: tk.StringVar) -> object:
-        def handler(*_args: object) -> None:
-            add_recent_to(lb, var)
-        return handler
-
-    recent_paths = load_recent()
-    for row, lb in ((3, disk_lb), (4, rk_lb), (5, rl_lb), (6, rp_lb),
-                    (7, tape_lb), (8, tu_lb), (9, pt_lb)):
-        tk.Button(form, text="Browse…", command=partial(add_to, lb, "attach image")).grid(
-            row=row, column=3, sticky=tk.W)
-        tk.Button(form, text="Remove", command=partial(remove_from, lb)).grid(
-            row=row, column=4, sticky=tk.W)
-        rvar = tk.StringVar(value=RECENT_PLACEHOLDER)
-        tk.OptionMenu(form, rvar, RECENT_PLACEHOLDER, *recent_paths).grid(
-            row=row, column=5, sticky=tk.W)
-        rvar.trace_add("write", recent_handler(lb, rvar))  # type: ignore[arg-type]
-
-    bootrom_var = tk.StringVar(value=args.bootrom or "")
-    tk.Label(form, text="Boot ROM (M9312, --bootrom):").grid(row=10, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=bootrom_var, width=40).grid(row=10, column=1, columnspan=2,
-                                                             sticky=tk.W)
-    tk.Button(form, text="Browse…",
-              command=lambda: bootrom_var.set(
-                  filedialog.askopenfilename(title="boot PROM image") or bootrom_var.get())
-              ).grid(row=10, column=3, sticky=tk.W)
-
-    boot_var = tk.StringVar(value=args.boot or NO_BOOT)
-    tk.Label(form, text="Boot from (--boot):").grid(row=11, column=0, sticky=tk.W)
-    tk.OptionMenu(form, boot_var, NO_BOOT, *BOOT_DEVICES).grid(row=11, column=1, sticky=tk.W)
-
-    console_var = tk.StringVar(value=CONSOLE_4010 if args.console == "4010" else CONSOLE_PANE)
-    tk.Label(form, text="Terminal:").grid(row=11, column=2, sticky=tk.E)
-    tk.OptionMenu(form, console_var, CONSOLE_PANE, CONSOLE_4010).grid(
-        row=11, column=3, columnspan=3, sticky=tk.W)
-
-    save_var = tk.StringVar(value=args.save or "")
-    restore_var = tk.StringVar(value=args.restore or "")
-    tk.Label(form, text="Snapshot save (--save):").grid(row=12, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=save_var, width=40).grid(row=12, column=1, columnspan=2,
-                                                          sticky=tk.W)
-    tk.Button(form, text="Browse…",
-              command=lambda: save_var.set(
-                  filedialog.asksaveasfilename(title="snapshot file") or save_var.get())
-              ).grid(row=12, column=3, sticky=tk.W)
-    tk.Label(form, text="Snapshot restore (--restore):").grid(row=13, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=restore_var, width=40).grid(row=13, column=1, columnspan=2,
-                                                            sticky=tk.W)
-    tk.Button(form, text="Browse…",
-              command=lambda: restore_var.set(
-                  filedialog.askopenfilename(title="snapshot file") or restore_var.get())
-              ).grid(row=13, column=3, sticky=tk.W)
-
-    throttle_var = tk.BooleanVar(value=args.throttle)
-    debug_var = tk.BooleanVar(value=args.debug)
-    vt11_var = tk.BooleanVar(value=args.vt11)
-    for col, (var, label) in enumerate(((throttle_var, "--throttle (real speed)"),
-                                        (debug_var, "--debug (debugger shell)"),
-                                        (vt11_var, "--vt11 (vector display)"))):
-        tk.Checkbutton(form, text=label, variable=var).grid(row=14, column=col, sticky=tk.W)
-
-    pf_on = tk.BooleanVar(value=args.powerfail is not None)
-    pf_var = tk.StringVar(value="" if args.powerfail is None else f"{args.powerfail:o}")
-    pr_on = tk.BooleanVar(value=args.powerrestore is not None)
-    pr_var = tk.StringVar(value="" if args.powerrestore is None else f"{args.powerrestore:o}")
-    tk.Checkbutton(form, text="--powerfail at octal cycles (vector 000024):", variable=pf_on).grid(
-        row=15, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=pf_var, width=12).grid(row=15, column=1, sticky=tk.W)
-    tk.Checkbutton(form, text="--powerrestore at octal cycles:", variable=pr_on).grid(
-        row=16, column=0, sticky=tk.W)
-    tk.Entry(form, textvariable=pr_var, width=12).grid(row=16, column=1, sticky=tk.W)
-
-    # ------------------------- session view --------------------------------
-    session = tk.Frame(root)
-    pane = tk.PanedWindow(session, orient=tk.HORIZONTAL)
-    pane.pack(fill=tk.BOTH, expand=True)
-    left = tk.Frame(pane)
-    console = tk.Text(left, wrap=tk.NONE, state=tk.DISABLED, bg="black", fg="green",
-                      insertbackground="green", font=("Menlo", 12))
-    console.pack(fill=tk.BOTH, expand=True)
-    entry = tk.Entry(left, font=("Menlo", 12))
-    entry.pack(fill=tk.X, side=tk.BOTTOM)
-    pane.add(left, width=620)
-    right = tk.Frame(pane)
-    tk.Label(right, text="Instructions", font=("Helvetica", 12, "bold")).pack(anchor=tk.W)
-    help_text = tk.Text(right, wrap=tk.WORD, state=tk.DISABLED, width=46, font=("Helvetica", 10))
-    help_text.pack(fill=tk.BOTH, expand=True)
-    pane.add(right)
-    status = tk.Label(session, text="starting…", anchor=tk.W)
-    status.pack(fill=tk.X, side=tk.BOTTOM)
-    buttons = tk.Frame(session)
-    buttons.pack(fill=tk.X, side=tk.BOTTOM)
-
-    pending_cr = False
-
-    def pump() -> None:
-        nonlocal pending_cr
-        be, bd = ctx.backend, ctx.board
-        if be is None or bd is None:
-            return
-        for b in be.drain_output():
-            if b == 0:
-                continue                     # fill character: RT-11 pads after CR
-            ch = chr(b)
-            if ch == "\r":
-                pending_cr = True
-                continue
-            if ch == "\n" and pending_cr:
-                pending_cr = False
-            elif pending_cr:
-                pending_cr = False
-                ch = "\n"                    # lone CR: new line in the pane
-            console.configure(state=tk.NORMAL)
-            console.insert(tk.END, ch)
-            console.see(tk.END)
-            console.configure(state=tk.DISABLED)
-        state = "HALT — ODT `@` prompt (type below, Enter sends)" if bd.cpu.state.halted \
-            else "RUN"
-        status.configure(text=f"{state}   machine PDP-{bd.profile.key}   cycle {bd.clock.cycle:o}")
-        if ctx.done:
-            root.destroy()
-            return
-        root.after(30, pump)
-
-    def worker(board: SystemBoard, terminal: ConsoleTerminal, sargs: Namespace) -> None:
-        try:
-            ctx.code = run(board, terminal, throttle=sargs.throttle, debug=sargs.debug,
-                           powerfail=_oct_cycles(sargs.powerfail),
-                           powerrestore=_oct_cycles(sargs.powerrestore),
-                           save=sargs.save)
-        except EmulationError as exc:            # §18.3 crash dump into the console pane
-            for ch in crash_dump(board, exc):
-                terminal.write(ord(ch))
-            ctx.code = 1
-        finally:
-            ctx.done = True
-
-    def start() -> None:
-        argv = setup_to_argv(
-            machine=machine_var.get(), memory=memory_var.get(),
-            disks=list(disk_lb.get(0, tk.END)), rks=list(rk_lb.get(0, tk.END)),
-            rls=list(rl_lb.get(0, tk.END)), rps=list(rp_lb.get(0, tk.END)),
-            tapes=list(tape_lb.get(0, tk.END)), tus=list(tu_lb.get(0, tk.END)),
-            paper_tapes=list(pt_lb.get(0, tk.END)),
-            bootrom=bootrom_var.get(),
-            boot="" if boot_var.get() == NO_BOOT else boot_var.get(),
-            console="4010" if console_var.get() == CONSOLE_4010 else "",
-            throttle=throttle_var.get(), debug=debug_var.get(),
-            vt11=vt11_var.get(), save=save_var.get(), restore=restore_var.get(),
-            powerfail=(pf_on.get(), pf_var.get()), powerrestore=(pr_on.get(), pr_var.get()))
-        sargs = build_arg_parser().parse_args(argv)
-        for media in (sargs.disk or []) + (sargs.rk or []) + (sargs.rl or []) + (sargs.rp or []) \
-                + (sargs.tape or []) + (sargs.tu or []) + (sargs.papertape or []) \
-                + ([sargs.bootrom] if sargs.bootrom else []):
-            add_recent(media)
-        if sargs.console == "4010":            # that is a window of its own
-            ctx.argv_4010 = [a for a in argv if a != "--gui"] + ["--baud", str(args.baud)]
-            root.destroy()
-            return
-        sargs.gui = False                      # we are already inside the GUI
-        backend = TkGuiBackend()
-        terminal = ConsoleTerminal(backend)
-        board = assemble(sargs, terminal)
-        ctx.backend = backend
-        ctx.board = board
-        ctx.code = 0
-        ctx.done = False
-        ctx.started = True
-        form.pack_forget()
-        session.pack(fill=tk.BOTH, expand=True)
-        root.title(f"eleven13 — PDP-{board.profile.key}")
-        help_text.configure(state=tk.NORMAL)
-        help_text.insert(tk.END, instructions_for(board.profile, sargs))
-        help_text.configure(state=tk.DISABLED)
-
-        def send_line(_event: tk.Event[tk.Misc]) -> None:
-            line = entry.get()
-            entry.delete(0, tk.END)
-            backend.push_input(line.encode("ascii", "ignore") + b"\r")
-
-        entry.bind("<Return>", send_line)
-        entry.focus_set()
-        tk.Button(buttons, text="BREAK (Ctrl-C)",
-                  command=lambda: backend.push_input(bytes([BREAK_BYTE]))).pack(side=tk.LEFT)
-
-        def quit() -> None:
-            backend.push_input(bytes([BREAK_BYTE]))   # halt a running machine first (§13)
-            backend.close()
-            root.destroy()
-
-        tk.Button(buttons, text="Quit", command=quit).pack(side=tk.LEFT)
-        threading.Thread(target=worker, args=(board, terminal, sargs), daemon=True).start()
-        root.after(30, pump)
-
-    def on_close() -> None:
-        if ctx.started and ctx.backend is not None:
-            ctx.backend.push_input(bytes([BREAK_BYTE]))  # halt a running machine first (§13)
-            ctx.backend.close()
-            root.after(100, lambda: root.destroy() if ctx.done else on_close())
-        else:
-            root.destroy()
-
-    tk.Button(form, text="Start", font=("Helvetica", 12, "bold"), command=start).grid(
-        row=17, column=0, pady=10, sticky=tk.W)
-    tk.Button(form, text="Quit", command=on_close).grid(row=17, column=1, pady=10, sticky=tk.W)
-    tk.Label(form, text="All numbers octal (§10.1). Media formats auto-detect by size (§16); "
-                         "RL and RP images have their own lists.").grid(
-        row=18, column=0, columnspan=4, sticky=tk.W)
-
-    root.protocol("WM_DELETE_WINDOW", on_close)
+    root = open_root("The start window")
+    setup = setup_from(args) if args.machine else load_setup()
+    StartWindow(root, setup or Setup())
     root.mainloop()
-    if ctx.argv_4010:
-        return main(ctx.argv_4010)
-    return ctx.code
+    root.destroy()
+    return 0
 
 
-__all__ = ["BOOT_HELP", "DEBUGGER_HELP", "ODT_HELP", "RECENTS_FILE", "TkGuiBackend",
-           "add_recent", "gui_available", "instructions_for", "load_recent", "run_gui",
-           "setup_to_argv"]
+__all__ = ["BOOT_HELP", "DEBUGGER_HELP", "ODT_HELP", "READY_MADE", "RECENTS_FILE", "Setup",
+           "StartWindow", "add_recent", "gui_available", "guess_media", "instructions_for",
+           "load_recent", "load_setup", "prepare", "run_gui", "save_setup", "setup_from"]

@@ -42,6 +42,10 @@ class RenderBackend(ABC):
     def flush(self) -> None:
         """Flush pending output to the host."""
 
+    def ready(self) -> bool:
+        """True when putch() can take a byte without waiting."""
+        return True
+
     def at_eof(self) -> bool:
         """True when the host input stream is exhausted (e.g. piped stdin
         closed). Default: never EOF (interactive)."""
@@ -126,3 +130,38 @@ class RawBackend(StdioBackend):
             os.write(1, bytes([byte & 0o177]))
         except OSError:
             pass                            # nobody is reading any more
+
+
+class DeviceBackend(RenderBackend):
+    """--line2: a terminal device other than standard input and output. It never keeps
+    the PDP-11 waiting. When the device can take no more, ready() is false, and the
+    serial interface stays busy."""
+
+    def __init__(self, path: str) -> None:
+        self._fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        self._received = bytearray()
+        self._unsent = b""
+
+    def getch(self) -> int | None:
+        if not self._received:
+            try:
+                self._received += os.read(self._fd, 256)
+            except OSError:                 # nothing there, or the terminal has gone
+                return None
+        return self._received.pop(0) & 0o177 if self._received else None
+
+    def ready(self) -> bool:
+        self.flush()
+        return not self._unsent
+
+    def putch(self, byte: int) -> None:
+        self._unsent += bytes([byte & 0o177])
+
+    def flush(self) -> None:
+        if self._unsent:
+            try:
+                self._unsent = self._unsent[os.write(self._fd, self._unsent):]
+            except BlockingIOError:
+                pass
+            except OSError:                 # nobody is reading any more
+                self._unsent = b""

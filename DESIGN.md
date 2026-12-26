@@ -144,7 +144,7 @@ pdp11/
 `main.py` provides:
 
 - `--machine {03,20,70,94}` — selects the emulated model. **Required**; no default because behavior differs fundamentally.
-- `--memory`, `--disk <image>`, `--console {vt100,vt52,la36,odt,4010,raw}`, `--debug`
+- `--memory`, `--disk <image>`, `--console {vt100,vt52,la36,odt,4010,raw}`, `--line2 {4010,DEVICE}`, `--engine`, `--debug`
 - `--config <json>` — fine-grained device/memory overrides layered over the profile.
 
 ### 4.2 System Assembly and Control Flow
@@ -325,9 +325,10 @@ Required device set by priority:
 ## 8. Graphics / Terminal Frontend (graphics/)
 
 - Two render backends: a `curses` text backend (default, works over ODT and full-screen use) and an optional pixel backend (`pygame`/`tkinter`) for VT11-class vector display.
-- **vt100.py:** minimal VT100 state machine — cursor control sequences, AVO 24-line mode, ANSI mode; VT52 mode as a reduced variant. Graphics character sets out of scope for v1.
+- **vt100.py:** VT100 model — the screen, scrolling region, attributes, character sets, keypad and VT52 mode; also a real VT52. Its window is `pdp11/vt100_window.py`.
 - **la36.py:** hardcopy DECwriter model — buffered slow output, realistic line pacing.
-- **tek4010.py:** Tektronix 4010 model — alpha, graph and gin modes. Its window (`pdp11/tek4010_window.py`, tkinter) runs the emulator as a separate process on a pseudo-terminal, with `--console raw`, and paces the line in real time.
+- **tek4010.py:** Tektronix 4010 model — alpha, graph and gin modes. Its window is `pdp11/tek4010_window.py`.
+- **Windows:** `pdp11/session.py` runs the emulator as a separate process with `--console raw`, and opens the terminals' windows (tkinter) at the other ends of its serial lines, which are pseudo-terminals (`pdp11/serial_line.py`). The windows pace the lines in real time. A 4010 on a second DL11 (176500, vectors 300/304) can stand beside the VT100. `pdp11/gui.py` is the start window.
 - Host keyboard input maps to the virtual terminal's input queue and terminal output flows back out, isolated behind the `RenderBackend`/`TerminalFrontend` interfaces. **No other module touches host I/O.**
 - **Character-encoding contract:** the virtual terminals are strictly 7-bit ASCII devices, as the real ones were. The frontend documents its mapping: host Unicode keys map to 7-bit ASCII by truncation/modulo where a plausible match exists; keys with no 7-bit equivalent (accented letters, emoji, arrow keys other than terminal-encoded ones) are dropped with a debug-log note, never passed through as multi-byte garbage that would confuse a real DEC operating system. The VT100 frontend additionally documents which host escape sequences translate to ANSI mode sequences and which are consumed as editing keys.
 

@@ -1,6 +1,6 @@
 """
 The Tektronix 4010: what it stores and sends (graphics/tek4010.py), its line to the
-emulator (tek4010_window.Line), --console raw, and the demonstration disk.
+emulator (serial_line.Line), --console raw, and the demonstration disk.
 """
 
 from __future__ import annotations
@@ -29,7 +29,7 @@ from pdp11.graphics.tek4010 import (
 )
 from pdp11.graphics.terminal import RawTerminal
 from pdp11.main import build_arg_parser, make_terminal
-from pdp11.tek4010_window import Line
+from pdp11.serial_line import Line
 from pdp11.tests.test_console import FakeBackend, make_board
 
 REPOSITORY = Path(__file__).parents[2]
@@ -190,7 +190,8 @@ def test_the_line_passes_every_character_both_ways() -> None:
 
     wait_for(finished)
     assert received == data
-    assert line.close() == 0
+    line.close()
+    assert line.wait() == 0
 
 
 def test_console_raw_passes_nul_and_del() -> None:
@@ -219,13 +220,14 @@ def test_break_and_hanging_up_stop_the_emulator(tmp_path: Path) -> None:
     wait_for(prompt)                         # it halts at 0
     time.sleep(0.3)
     assert line.receive(1000) == b""         # and waits there
-    assert line.close(20) == 0
+    line.close()
+    assert line.wait(20) == 0
     assert (tmp_path / "snapshot").exists()
 
 
 def test_options() -> None:
     args = build_arg_parser().parse_args(["--machine", "11/03", "--console", "4010"])
-    assert (args.console, args.baud) == ("4010", 9600)
+    assert (args.console, args.baud, args.line2) == ("4010", None, None)
 
 
 # -- the demonstration ---------------------------------------------------------------
