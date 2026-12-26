@@ -67,6 +67,8 @@ The 11/70 also runs RSX-11D V6.2 and Unix V6, V7, 2.9BSD and 2.11BSD, from image
 
 [bcpl/](bcpl/README.md) has a BCPL compiler that runs under RT-11 on the emulated machines, with a library for drawing on a Tektronix 4010.
 
+[gallery/](gallery/README.md) draws in the style of Georg Nees, Vera Molnár and Manfred Mohr on the 4010.
+
 ## Quality gates (spec §18.2)
 
 ```sh

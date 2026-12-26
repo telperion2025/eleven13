@@ -1,0 +1,20 @@
+// After Georg Nees, "Schotter" (Gravel), 1968-70. Squares lie in rows. From
+// the top to the bottom each one may turn and slip a little more.
+
+MANIFEST $( GSIDE = 40; GCOLS = 20; GROWS = 16 $)
+
+LET GRAVEL() BE
+FOR ROW = 0 TO GROWS-1 DO
+$( LET LOOSE = ROW*(ROW+3)              // 0 to 270
+   LET TURN, SLIP = LOOSE/5, LOOSE/14
+   FOR COL = 0 TO GCOLS-1 DO
+   $( LET X = 132 + COL*GSIDE + SHAKE(SLIP)
+      LET Y = 700 - ROW*GSIDE + SHAKE(SLIP)
+      LET A = 45 + SHAKE(TURN)
+      MOVETO(X + COSINE(A, 28), Y + SINE(A, 28))
+      FOR I = 1 TO 4 DO
+      $( A := A+90
+         DRAWTO(X + COSINE(A, 28), Y + SINE(A, 28))
+      $)
+   $)
+$)
