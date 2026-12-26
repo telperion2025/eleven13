@@ -49,6 +49,10 @@ At the `.` prompt, try `DIR`, `SHOW CONFIG` or `TYPE V4USER.TXT`.
 
 The 11/70 also runs RSX-11D V6.2 and Unix V6, V7, 2.9BSD and 2.11BSD, from images that are not in this repository. [The operator manual](docs/operator-manual.md#systems-that-have-been-run-on-the-1170) has the commands.
 
+## The Free Pascal version
+
+[`pascal/`](pascal/README.md) has the same emulator in Pascal. It is about 150 times as fast, and needs only the Free Pascal compiler: `make -C pascal`. The Python version is the reference that it is tested against.
+
 ## Quality gates (spec §18.2)
 
 ```sh
@@ -86,6 +90,7 @@ pdp11/            the emulator package (layout fixed by DESIGN.md §3)
   disk_images/    SIMH-compatible containers (.tap, RK05/RX01/RP raw, PC11)
   control/        ODT front panel, debugger, snapshots, ROM loader
   tests/          skeleton tests + cpu_golden.py + device/diagnostic suites
+pascal/           the emulator in Free Pascal, with its own README
 docs/             the manuals above
 DESIGN.md         the binding specification
 ```

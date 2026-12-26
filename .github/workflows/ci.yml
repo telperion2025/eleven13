@@ -6,6 +6,8 @@
 #                bus/ >= 90%, devices/ >= 70%); pytest-cov joined the dev
 #                extras in M8, the milestone §18.1 allowed it from. The RT-11
 #                boots (marked slow) run in the gates job only.
+#   pascal     — builds the Free Pascal port on Linux and macOS and compares it
+#                with the Python version (pdp11/tests/test_pascal_port.py)
 name: CI
 
 on:
@@ -46,3 +48,27 @@ jobs:
           uv run pytest -q -m 'not slow' --cov=pdp11.cpu --cov-fail-under=90
           uv run pytest -q -m 'not slow' --cov=pdp11.bus --cov-fail-under=90
           uv run pytest -q -m 'not slow' --cov=pdp11.devices --cov-fail-under=70
+  pascal:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: .python-version
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Install Free Pascal (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fpc
+      - name: Install Free Pascal (macOS)
+        if: runner.os == 'macOS'
+        run: brew install fpc
+      - name: Build
+        run: make -C pascal all test-tools
+      - name: Compare with the Python version
+        run: uv sync --extra dev && uv run pytest pdp11/tests/test_pascal_port.py
