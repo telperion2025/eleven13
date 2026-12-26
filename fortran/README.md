@@ -51,7 +51,7 @@ RT-11's own commands compile, link and run it:
 | `WAVE` | draws the picture above |
 | `PLTX.FOR` | lets the DECUS plotting package 11-431 draw on a 4010, see below |
 
-`RUN DX0:WAVE` draws on the 4010 on the second serial line, at 176500, if the machine has one there. Otherwise it draws on the console, which must then be a 4010. The emulator's own 4010 window, with `--console 4010` and `--line2 4010`, comes with pull request 20.
+`RUN DX0:WAVE` draws on the 4010 on the second serial line, at 176500, if the machine has one there. Otherwise it draws on the console, which must then be a 4010. The emulator has a 4010 in a window: add `--line2 4010 --console vt52` for a second line, or use `--console 4010` alone.
 
 ## The language
 
