@@ -18,6 +18,8 @@ import build_fortran  # noqa: E402
 from build import Rt11  # noqa: E402
 from rt11disk import Rt11Disk, text_to_rt11  # noqa: E402
 
+from pdp11.tests.test_bcpl import interrupts_everywhere  # noqa: E402
+
 PROGRAMS = Path(__file__).parent / "fortran"
 
 # What to type at each READ from the terminal
@@ -66,6 +68,19 @@ def test_compiler_runs(tmp_path: Path, floppy: Rt11Disk, programs: dict[str, byt
     disk = Rt11Disk(rt11.system)
     assert disk.get("MORE.OBJ") == programs["MORE.OBJ"]
     assert "ERRORS.OBJ" not in disk.files()
+
+
+def test_interrupts_do_no_harm(tmp_path: Path, floppy: Rt11Disk,
+                               programs: dict[str, bytes]) -> None:
+    """The compiler and the library keep nothing where an interrupt may overwrite it."""
+    files = {"FORTRA.SAV": floppy.get("FORTRA.SAV"), "FORMS.SAV": programs["FORMS.SAV"],
+             "MORE.FOR": text_to_rt11((PROGRAMS / "MORE.FOR").read_bytes())}
+    rt11 = Rt11(tmp_path, [], files=files)
+    interrupts_everywhere(rt11)
+    assert rt11.command("FORTRAN MORE") == ""
+    assert Rt11Disk(rt11.system).get("MORE.OBJ") == programs["MORE.OBJ"]
+    typed = "\r".join(["RUN FORMS", *INPUT["FORMS"]])
+    assert rt11.command(typed) == (PROGRAMS / "FORMS.TXT").read_text()
 
 
 def test_build_makes_the_floppy(tmp_path: Path, floppy: Rt11Disk) -> None:
