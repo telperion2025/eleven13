@@ -54,7 +54,7 @@ Compile it and run it:
 
 HELLO, QUEENS and REALS write text. SPIRO, SURF and TREE draw on a Tektronix 4010; TREE lets you plant trees with the crosshair. They are on the floppy ready to run, for example `RUN DX0:QUEENS`.
 
-The drawing library `TEK.BCP` uses the 4010 on the second serial line, at 176500, if the machine has one there. Otherwise it draws on the console, which must then be a 4010. The emulator's own 4010 window, with `--console 4010` and `--line2 4010`, comes with pull request 20.
+The drawing library `TEK.BCP` uses the 4010 on the second serial line, at 176500, if the machine has one there. Otherwise it draws on the console, which must then be a 4010. The emulator has a 4010 in a window: add `--line2 4010 --console vt52` for a second line, or use `--console 4010` alone.
 
 ## The language
 
