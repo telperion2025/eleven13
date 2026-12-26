@@ -135,6 +135,7 @@ START:	MOV	#SCREND,SP
 	.SETTOP	#-2			; up to the resident monitor
 	ADD	#2,R0
 	MOV	R0,SP
+	.IIF	DF,FPBASE,	JSR	PC,FPINIT
 	CLR	R5
 	JSR	PC,@G+2			; START()
 	CLR	-(SP)
@@ -740,4 +741,4 @@ UNDMSG:	.ASCII	/Undefined global    /
 UNDEND:	.BYTE	0
 	.EVEN
 
-	.END	START
+	.IIF	NDF,FPBASE,	.END	START

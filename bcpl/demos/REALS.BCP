@@ -1,0 +1,24 @@
+// Real numbers. Compile it with REALS=REALS,BCPLFP.SAV
+
+GET "LIBHDR"
+GET "FLT"
+
+LET SHOW(F, X) BE
+$( LET Z = VEC 1
+   F(X, Z)
+   WRITEFP(Z, 12, 5)
+$)
+
+LET START() BE
+$( LET X, STEP, LIMIT = VEC 1, VEC 1, VEC 1
+   WRITES("     X   SQUARE ROOT      SINE      COSINE         EXP*N")
+   FSET(STEP, "0.25")
+   FLOAT(0, X)
+   FLOAT(3, LIMIT)
+   UNTIL FCOMP(X, LIMIT)>0 DO
+   $( WRITEFP(X, 6, 2)
+      SHOW(FSQRT, X); SHOW(FSIN, X); SHOW(FCOS, X); SHOW(FEXP, X)
+      NEWLINE()
+      FADD(X, STEP, X)
+   $)
+$)

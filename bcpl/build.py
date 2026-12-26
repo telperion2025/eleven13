@@ -1,7 +1,7 @@
 """
 Makes bcpl.rx01, the RT-11 floppy disk with the BCPL system, from its source.
 
-    uv run python bcpl/build.py             about a minute
+    uv run python bcpl/build.py             a minute or two
     uv run python bcpl/build.py --check     also let the emulated 11/03 compile the
                                             compiler, and compare (a few minutes)
 
@@ -15,6 +15,7 @@ import argparse
 import shutil
 import sys
 import tempfile
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -28,7 +29,7 @@ from pdp11.tests.test_console import ConsoleTerminal, FakeBackend  # noqa: E402
 
 SYSTEM_DISK = HERE.parent / "images" / "RTV4RK.00"
 SOURCES = ["BCPL.BCP", "BCPLB.BCP", "BLIB.BCP", "BCPLRT.MAC"]
-DEMOS = ["HELLO", "QUEENS", "SPIRO", "SURF", "TREE"]
+DEMOS = ["HELLO", "QUEENS", "SPIRO", "SURF", "TREE", "REALS"]
 
 
 class Rt11:
@@ -73,14 +74,33 @@ class Rt11:
         return self.run_until(until, start, millions).partition("\n")[2]
 
 
-def assemble_run_time_system(directory: Path) -> None:
-    """BCPLRT.MAC -> BCPLRT.SAV, without the library"""
-    source = {"BCPLRT.MAC": text_to_rt11((HERE / "BCPLRT.MAC").read_bytes())}
-    rt11 = Rt11(directory, [], files=source)
-    messages = rt11.command("MACRO BCPLRT") + rt11.command("LINK BCPLRT")
-    if "ERRORS DETECTED:  0" not in messages:
-        raise RuntimeError(messages)
-    (directory / "BCPLRT.SAV").write_bytes(Rt11Disk(rt11.system).get("BCPLRT.SAV"))
+def assemble_program(name: str, sources: list[Path]) -> bytes:
+    """Let RT-11's MACRO and LINK make a program from sources, as one module."""
+    with tempfile.TemporaryDirectory() as directory:
+        files = {path.name: text_to_rt11(path.read_bytes()) for path in sources}
+        rt11 = Rt11(Path(directory), [], files=files)
+        together = "+".join(path.stem for path in sources)
+        messages = rt11.command(f"MACRO/OBJECT:{name} {together}", millions=60)
+        messages += rt11.command(f"LINK {name}")
+        if "ERRORS DETECTED:  0" not in messages:
+            raise RuntimeError(messages)
+        return Rt11Disk(rt11.system).get(f"{name}.SAV")
+
+
+def assemble_run_time_systems(directory: Path) -> None:
+    """Make BCPLRT.SAV and BCPLFP.SAV, which has real numbers, without the library."""
+    systems = {"BCPLRT": [HERE / "BCPLRT.MAC"],
+               "BCPLFP": [HERE / "FPBASE.MAC", HERE / "BCPLRT.MAC",
+                          HERE.parent / "fortran" / "FPMATH.MAC", HERE / "FPBCPL.MAC"]}
+    with ProcessPoolExecutor() as pool:
+        programs = pool.map(assemble_program, systems, systems.values())
+        for name, program in zip(systems, programs, strict=True):
+            (directory / f"{name}.SAV").write_bytes(program)
+
+
+def command_line(name: str) -> str:
+    """What to type to the compiler for a program on the floppy"""
+    return "REALS=REALS,BCPLFP.SAV" if name == "REALS" else name
 
 
 def compile_here(directory: Path, line: str) -> str:
@@ -95,13 +115,14 @@ def build(directory: Path) -> Rt11Disk:
     """Make everything in directory. The disk is not saved yet."""
     for path in [*HERE.glob("*.BCP"), *(HERE / "demos").glob("*.BCP")]:
         shutil.copyfile(path, directory / path.name)
-    assemble_run_time_system(directory)
-    compile_here(directory, "NEWRT=BLIB,BCPLRT.SAV")
-    (directory / "NEWRT.SAV").replace(directory / "BCPLRT.SAV")
+    assemble_run_time_systems(directory)
+    for name in ["BCPLRT", "BCPLFP"]:
+        compile_here(directory, f"NEWRT=BLIB,{name}.SAV")
+        (directory / "NEWRT.SAV").replace(directory / f"{name}.SAV")
     for name in ["BCPL", *DEMOS]:
-        compile_here(directory, name)
+        compile_here(directory, command_line(name))
     disk = Rt11Disk.new_rx01(directory / "bcpl.rx01")
-    for name in ["BCPL.SAV", "BCPLRT.SAV", "LIBHDR.BCP", "TEK.BCP",
+    for name in ["BCPL.SAV", "BCPLRT.SAV", "BCPLFP.SAV", "LIBHDR.BCP", "TEK.BCP", "FLT.BCP",
                  *(f"{d}.{t}" for d in DEMOS for t in ("BCP", "SAV")), *SOURCES]:
         source = HERE / name if name in SOURCES else directory / name
         content = source.read_bytes()

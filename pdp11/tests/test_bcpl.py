@@ -5,8 +5,12 @@ bootstrap.py, and in the slow tests also on emulated machines that run RT-11.
 
 from __future__ import annotations
 
+import math
+import random
 import shutil
 import sys
+from collections.abc import Callable
+from fractions import Fraction
 from pathlib import Path
 
 import pytest
@@ -17,6 +21,8 @@ sys.path.insert(0, str(ROOT / "bcpl"))
 import build  # noqa: E402
 from bootstrap import run  # noqa: E402
 from rt11disk import DiskError, Rt11Disk, is_binary, text_to_rt11  # noqa: E402
+
+from pdp11.tests.cpu_golden import fp_value  # noqa: E402
 
 PROGRAMS = Path(__file__).parent / "bcpl"
 
@@ -32,7 +38,8 @@ def directory(tmp_path: Path, floppy: Rt11Disk) -> Path:
     folders = [build.HERE, build.HERE / "demos", PROGRAMS]
     for path in (p for folder in folders for p in folder.glob("*.BCP")):
         shutil.copyfile(path, tmp_path / path.name)
-    (tmp_path / "BCPLRT.SAV").write_bytes(floppy.get("BCPLRT.SAV"))
+    for name in ["BCPLRT.SAV", "BCPLFP.SAV"]:
+        (tmp_path / name).write_bytes(floppy.get(name))
     return tmp_path
 
 
@@ -65,9 +72,9 @@ def test_disk_put_get_delete(tmp_path: Path) -> None:
 def test_floppy_is_up_to_date(floppy: Rt11Disk, directory: Path) -> None:
     """After a change to a source, run bcpl/build.py."""
     for name in ["BCPL", *build.DEMOS]:
-        build.compile_here(directory, name)
+        build.compile_here(directory, build.command_line(name))
     for name in floppy.files():
-        if name == "BCPLRT.SAV":
+        if name in ("BCPLRT.SAV", "BCPLFP.SAV"):
             continue                             # test_build_makes_the_floppy
         path = directory / name if (directory / name).exists() else build.HERE / name
         content = path.read_bytes()
@@ -142,3 +149,88 @@ def test_compiler_on_the_system_disk(directory: Path, floppy: Rt11Disk) -> None:
 def test_build_makes_the_floppy(tmp_path: Path, floppy: Rt11Disk) -> None:
     """Includes RT-11's MACRO, which assembles the run time system."""
     assert build.build(tmp_path).data == floppy.data
+
+
+# -- real numbers ------------------------------------------------------------------
+
+def nearest_real(x: Fraction) -> tuple[int, int] | None:
+    """The two words of the real number nearest to x, or None if x is too large."""
+    if not x:
+        return 0, 0
+    size = abs(x)
+    exponent = size.numerator.bit_length() - size.denominator.bit_length()
+    exponent += size >= Fraction(2) ** exponent          # now 1/2 <= size/2**exponent < 1
+    bits = math.floor(size * Fraction(2) ** (24 - exponent) + Fraction(1, 2))
+    if bits == 1 << 24:
+        bits, exponent = bits >> 1, exponent + 1
+    if exponent > 127:
+        return None
+    if exponent < -127:
+        return 0, 0
+    return (x < 0) << 15 | (exponent + 128) << 7 | bits >> 16 & 0o177, bits & 0o177777
+
+
+def value(words: tuple[int, int]) -> Fraction:
+    return fp_value(words[0] << 48 | words[1] << 32)
+
+
+class RealNumbers:
+    """Calls the arithmetic in a program that waits for input."""
+
+    X, Y, Z, STACK, RETURN = 0o40000, 0o40004, 0o40010, 0o50000, 0o40020
+
+    def __init__(self, rt11: build.Rt11) -> None:
+        self.board = rt11.board
+
+    def call(self, function: int, *arguments: tuple[int, int]) -> tuple[int, int]:
+        """The result Z of global number function"""
+        ram, state = self.board.ram, self.board.cpu.state
+        at = [self.X, self.Y][:len(arguments)]
+        for address, words in zip(at, arguments, strict=True):
+            ram.write_word(address, words[0])
+            ram.write_word(address + 2, words[1])
+        pointers = [a >> 1 for a in [*at, self.Z]]
+        for i, word in enumerate([self.RETURN, *pointers]):
+            ram.write_word(self.STACK + 2 * i, word)
+        state.R[6], state.R[7] = self.STACK, ram.read_word(0o1000 + 2 * function)
+        state.load_psw(0o340)                            # no clock interrupts
+        for _ in range(100_000):
+            self.board.cpu.step()
+            if state.R[7] == self.RETURN:
+                assert state.R[6] == self.STACK + 2
+                return ram.read_word(self.Z), ram.read_word(self.Z + 2)
+        raise AssertionError("no return")
+
+
+FUNCTIONS: list[tuple[int, Callable[[float], float], float, float]] = [
+    (105, math.sqrt, 0, 1e6), (106, math.sin, -50, 50), (107, math.cos, -50, 50),
+    (108, math.atan, -5, 5), (110, math.exp, -80, 80), (111, math.log, 1e-3, 1e4)]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("machine", ["11/03", "11/20", "11/70"])   # FIS, neither, FP11
+def test_real_numbers(directory: Path, machine: str) -> None:
+    build.compile_here(directory, "REAL=REAL,BCPLFP.SAV")
+    rt11 = build.Rt11(directory, [], machine,
+                      {"REAL.SAV": (directory / "REAL.SAV").read_bytes()})
+    assert rt11.command("RUN REAL", until="Number? ") == (PROGRAMS / "REAL.TXT").read_text()
+    assert rt11.command(" -12.5E1", until="\nWait? ") == "-125.00"
+
+    real, rng = RealNumbers(rt11), random.Random(1975)
+    for _ in range(300):
+        middle = rng.choice([128, rng.randint(30, 220)])
+        x, y = ((rng.getrandbits(1) << 15 | (middle + rng.randint(-12, 12)) << 7
+                 | rng.getrandbits(7), rng.choice([0, 0o177777, rng.getrandbits(16)]))
+                for _ in "xy")
+        a, b = value(x), value(y)
+        for function, exact in [(100, a + b), (101, a - b), (102, a * b), (103, a / b)]:
+            expected = nearest_real(exact)
+            if expected is not None:
+                assert real.call(function, x, y) == expected, (function, a, b)
+    for function, exact_function, low, high in FUNCTIONS:
+        for _ in range(40):
+            argument = nearest_real(Fraction(rng.uniform(low, high)))
+            assert argument is not None
+            right = exact_function(float(value(argument)))
+            error = float(value(real.call(function, argument))) - right
+            assert abs(error) <= 2 * math.ldexp(1, math.frexp(right)[1] - 24), (function, right)
