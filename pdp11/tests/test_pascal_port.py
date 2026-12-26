@@ -455,6 +455,19 @@ def test_rt11_v5(tmp_path: Path, machine: str) -> None:
 
 
 @pytest.mark.slow
+@pytest.mark.parametrize("machine", ["11/03", "11/70"])
+def test_the_clock_is_right_while_rt11_waits(tmp_path: Path, machine: str) -> None:
+    rt11 = Console(boot_arguments(machine, "rk", tmp_path / "system.dsk"))
+    try:
+        rt11.run_until("D 56=0\n\n.")
+        rt11.command("TIME 12:00:00")
+        time.sleep(4)
+        assert "12:00:03" <= rt11.command("TIME").split()[1] <= "12:00:06"
+    finally:
+        rt11.close()
+
+
+@pytest.mark.slow
 def test_stop_save_and_go_on(tmp_path: Path) -> None:
     disk, snapshot = tmp_path / "system.dsk", str(tmp_path / "snapshot.json")
     arguments = boot_arguments("11/20", "rk", disk)

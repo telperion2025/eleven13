@@ -53,6 +53,7 @@ type
     procedure Seek;
     procedure GetStatus;
     procedure BeginTransfer(Func: longint);
+    function SectorExists: boolean;
     procedure LoadSector;
     procedure SectorDone;
     procedure Complete;
@@ -154,10 +155,11 @@ begin
   FRemaining := 0;
 end;
 
-{ The drive selected in RLCS, or the one that is busy with a command }
+{ The drive selected in RLCS, or the one that is busy with a command, whatever a program has
+  written to RLCS since }
 function TRl11.Drive: PRlDrive;
 begin
-  if FRlcs and CS_READY = 0 then
+  if (FRlcs and CS_READY = 0) or DmaRequest then
     Result := @FDrives[FUnit]
   else
     Result := @FDrives[(FRlcs and CS_DRIVE) shr 8];
@@ -277,7 +279,7 @@ end;
 
 procedure TRl11.HandleEvent(Kind: TEventKind);
 begin
-  Drive^.Cylinder := FSeekTarget;
+  FDrives[FUnit].Cylinder := FSeekTarget;
   Complete;
 end;
 
@@ -308,8 +310,7 @@ var
   Cylinder: longint;
 begin
   Cylinder := FRlda shr 7;
-  if (Cylinder <> Drive^.Cylinder) or (Cylinder >= Cylinders)
-    or (FRlda and DA_SECTOR >= RL_SECTORS_PER_TRACK) then
+  if (Cylinder <> Drive^.Cylinder) or not SectorExists then
   begin
     Fail(CS_NO_HEADER);
     exit;
@@ -326,6 +327,12 @@ end;
 function DiskAddress(Da: longint): longint;
 begin
   Result := (Da shr 6) * RL_SECTORS_PER_TRACK + Da and DA_SECTOR;
+end;
+
+{ Is there a sector at the address in RLDA? A program can change it during a transfer. }
+function TRl11.SectorExists: boolean;
+begin
+  Result := (FRlda and DA_SECTOR < RL_SECTORS_PER_TRACK) and (FRlda shr 7 < Cylinders);
 end;
 
 { The end of a partly written sector gets zeros. }
@@ -390,6 +397,11 @@ procedure TRl11.SectorDone;
 begin
   if FWriting then
   begin
+    if not SectorExists then
+    begin
+      Fail(CS_NO_HEADER);
+      exit;
+    end;
     inc(Drive^.SectorsWritten);
     Drive^.Image.WriteSector(DiskAddress(FRlda), FBuffer);
   end;
@@ -400,7 +412,7 @@ begin
     DmaRequest := false;
     Complete;
   end
-  else if FRlda and DA_SECTOR >= RL_SECTORS_PER_TRACK then
+  else if not SectorExists then
     Fail(CS_NO_HEADER)
   else
     LoadSector;

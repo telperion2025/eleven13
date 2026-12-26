@@ -246,8 +246,9 @@ class RL11(BusDevice):
 
     @property
     def drive(self) -> RLDrive:
-        """The drive selected in RLCS, or the one still busy with a command."""
-        return self.drives[self._unit if not self.rlcs & RLCS_DONE
+        """The drive selected in RLCS, or the one still busy with a command, whatever a
+        program has written to RLCS since."""
+        return self.drives[self._unit if self._active or not self.rlcs & RLCS_DONE
                            else (self.rlcs & RLCS_DRIVE_MASK) >> RLCS_DRIVE_SHIFT]
 
     def _drdy(self) -> bool:
@@ -353,7 +354,7 @@ class RL11(BusDevice):
         self._clock.schedule(dist * SEEK_PER_CYL_CYCLES, self._seek_done)
 
     def _seek_done(self) -> None:
-        self.drive.cylinder = self._seek_target
+        self.drives[self._unit].cylinder = self._seek_target
         self._complete()
 
     def _get_status(self) -> None:
@@ -376,8 +377,7 @@ class RL11(BusDevice):
         """Data command: validate address, set up the two's-complement word
         count from RLMP, prime the sector buffer, assert NPR. Writing part of
         a sector fills the rest with zeros."""
-        cyl, _, sect = decode_rlda(self.rlda)
-        if cyl != self.drive.cylinder or cyl >= self.drive.max_cyl or sect >= RL_NUMSC:
+        if self.rlda >> RLDA_CYL_SHIFT != self.drive.cylinder or not self._sector_exists():
             self._fail(RLCS_HNF)
             return
         self.drive.head = 1 if self.rlda & RLDA_HD else 0
@@ -387,6 +387,12 @@ class RL11(BusDevice):
         self._remaining = n if n else 0o200000
         self._load_sector()
         self._active = True
+
+    def _sector_exists(self) -> bool:
+        """Is there a sector at the address in RLDA? A program can change it during a
+        transfer."""
+        cyl, _, sect = decode_rlda(self.rlda)
+        return cyl < self.drive.max_cyl and sect < RL_NUMSC
 
     def _load_sector(self) -> None:
         self._buffer = bytearray(RL_SECTOR) if self._writing \
@@ -441,10 +447,13 @@ class RL11(BusDevice):
         self._remaining -= 1
         if self._remaining == 0 or self._buf_pos >= WORDS_PER_SECTOR:
             if self._writing:
+                if not self._sector_exists():
+                    self._fail(RLCS_HNF)
+                    return
                 self.drive.write_sector(self.rlda, bytes(self._buffer))
             self.rlmp = (self.rlmp + self._buf_pos) & 0o177777
             self.rlda = (self.rlda + 1) & 0o177777      # sector 40 = past the track
-            if self._remaining > 0 and (self.rlda & RLDA_SECT_MASK) >= RL_NUMSC:
+            if self._remaining > 0 and not self._sector_exists():
                 self._fail(RLCS_HNF)
             elif self._remaining > 0:
                 self._load_sector()

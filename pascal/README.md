@@ -40,7 +40,7 @@ With `--debug` there are breakpoints, single steps and a disassembler as well; `
 
 When the PDP-11 waits for an interrupt, its time passes at the speed of real time, and the emulator uses hardly any of the host's processor. When it computes, it goes as fast as it can, so the PDP-11's clock then runs ahead of a wall clock. `--throttle` slows it down, and `--maxspeed` does not wait at all.
 
-RT-11 looks for input in a loop instead of waiting for an interrupt, so it keeps one of the host's processors busy.
+RT-11 looks for input in a loop instead of waiting for an interrupt. The emulator recognizes such a loop, because registers and memory become again what they were, and lets it run at the speed of real time too.
 
 ## Differences from the Python version
 
