@@ -96,7 +96,8 @@ class Terminals:
             self.console.add_button("Help", self._show_help)
         self.second_terminal: TerminalWindow | None = None
         if self._second is not None:
-            self.second_terminal = self._open("4010", self._second, widest, root.winfo_screenwidth() // 2)
+            self.second_terminal = self._open("4010", self._second, widest,
+                                              root.winfo_screenwidth() // 2)
             self.windows[0].lift()
             self.windows[0].focus_force()
         root.after(POLL_MS, self._poll)
