@@ -1,0 +1,487 @@
+// FORTR1: the overlay of the FORTRAN compiler for declarations.
+
+GET "LIBHDR"
+GET "FORHDR"
+
+LET OVENTRY(N) = VALOF
+$( SWITCHON N INTO
+   $( CASE V.HEADER: RESULTIS HEADER()
+      CASE V.DECL:   DECLARE(); ENDCASE
+      CASE V.ALLOC:  ALLOCATE(); ENDCASE
+      CASE V.LABELS: CHECKLABELS(); ENDCASE
+      CASE V.MODULE: MODULEHEAD()
+   $)
+   RESULTIS 0
+$)
+
+AND DECLARE() BE
+$( IF OVARG=D.DATA DO $( DATASTMT(); RETURN $)
+   IF ALLOCED DO ERR("Declaration too late", 0)
+   SWITCHON OVARG INTO
+   $( CASE D.DIM:      DIMSTMT(); ENDCASE
+      CASE D.COMMON:   COMMONSTMT(); ENDCASE
+      CASE D.EQUIV:    EQUIVSTMT(); ENDCASE
+      CASE D.EXTERNAL: EXTERNALSTMT(); ENDCASE
+      CASE D.IMPLICIT: IMPLICITSTMT(); ENDCASE
+      CASE D.TYPE:     TYPESTMT(TYPEKEY())
+   $)
+   ENDSTMT()
+$)
+
+// The start of the module: its name, sections and global symbols
+
+AND GSD(N, FLAGS, KIND, VALUE) BE
+$( IF TN>30 DO $( TB!0 := 1; RECORD(TB, TN); TN := 2 $)
+   TB!(TN/2), TB!(TN/2+1) := N!0, N!1
+   TB!(TN/2+2), TB!(TN/2+3) := FLAGS | KIND<<8, VALUE
+   TN := TN+8
+$)
+
+AND MODULEHEAD() BE
+$( LET N, Y = VEC 1, SYMLIST
+   TN := 2
+   GSD(UNITNAME, 0, 0, 0)
+   SECTNAME(X.CODE, N)
+   GSD(N, #40, 5, LOCV!X.CODE)
+   IF UNITKIND='S' | UNITKIND='F' DO GSD(UNITNAME, #150, 4, 0)
+   IF UNITKIND='P' DO GSD(N, #40, 3, 0)
+   SECTNAME(X.CONST, N)
+   GSD(N, #240, 5, (LOCV!X.CONST+1) & ~1)
+   SECTNAME(X.DATA, N)
+   GSD(N, #240, 5, (DATASIZE+1) & ~1)
+   UNTIL Y=0 DO
+   $( IF Y!Y.CLASS=C.BLOCK DO GSD(Y+Y.NAME, #344, 5, (Y!Y.SIZE+1) & ~1)
+      IF Y!Y.CLASS=C.PROC DO GSD(Y+Y.NAME, #100, 4, 0)
+      Y := Y!Y.NEXT
+   $)
+   Y := EXTLIST
+   UNTIL Y=0 DO
+   $( GSD(Y+1, #100, 4, 0)
+      Y := !Y
+   $)
+   TB!0 := 1
+   RECORD(TB, TN)
+   TB!0 := 2
+   RECORD(TB, 2)
+   TN, RN := 4, 2
+$)
+// FORTRC: the third part of the FORTRAN compiler, for statements.
+
+// ---------------------------------------------------------- declarations
+
+AND TYPEKEY() = VALOF                   // a type at P, or 0
+$( LET T = KEY("INTEGER") -> T.INT, KEY("REAL") -> T.REAL,
+           KEY("LOGICAL") -> T.LOG, KEY("BYTE") -> T.BYTE, 0
+   IF KEY("DOUBLEPRECISION") | KEY("COMPLEX") DO
+      ERR("Only REAL and INTEGER numbers are possible", 0)
+   IF T=0 RESULTIS 0
+   RESULTIS TYPELENGTH(T)
+$)
+
+AND TYPELENGTH(T) = VALOF               // T, unless *n follows
+$( LET N = 0
+   UNLESS TRY('**') RESULTIS T
+   N := CH() - '0'
+   P := P+1
+   IF T=T.INT & N=2 | T=T.REAL & N=4 | T=T.LOG & N=4 RESULTIS T
+   IF T=T.INT & N=4 RESULTIS T.INT4
+   IF T=T.LOG & N=1 RESULTIS T.BYTE
+   ERR("This length is not possible", 0)
+$)
+
+AND PERMNODE(OP, A) = VALOF
+$( LET V = PERM(4)
+   V!0, V!1, V!2 := OP, T.INT, A
+   RESULTIS V
+$)
+
+AND DIMS(Y) BE                          // perhaps "(...)" after a name
+$( LET N, V = 0, VEC 7
+   UNLESS TRY('(') RETURN
+   $( IF N=7 DO ERR("Too many dimensions:", Y+Y.NAME)
+      N := N+1
+      TEST DIGIT(CH()) THEN V!N := PERMNODE(N.INT, NUMBER())
+      OR $( LET D = SYM()
+            UNLESS D!Y.CLASS=C.DUMMY DO
+               ERR("Dimension not constant:", D+Y.NAME)
+            V!N := PERMNODE(N.VAR, D)
+         $)
+   $) REPEATWHILE TRY(',')
+   NEED(')')
+   Y!Y.DIMS := PERM(N+1)
+   !(Y!Y.DIMS) := N
+   FOR I = 1 TO N DO Y!Y.DIMS!I := V!I
+   IF Y!Y.CLASS=C.NONE DO Y!Y.CLASS := C.VAR
+$)
+
+AND TYPESTMT(T) BE
+$( LET Y = SYM()
+   Y!Y.TYPE := TYPELENGTH(T)
+   DIMS(Y)
+$) REPEATWHILE TRY(',')
+
+AND DIMSTMT() BE
+$( LET Y = SYM()
+   UNLESS CH()='(' DO ERR("Dimension missing:", Y+Y.NAME)
+   DIMS(Y)
+$) REPEATWHILE TRY(',')
+
+AND COMMONSTMT() BE
+$( LET BLOCK, FIRST = 0, TRUE
+   UNTIL CH()=0 DO
+   $( LET Y = 0
+      TEST TRY('/')
+      THEN $( UNLESS TRYNAME() DO NAMEV!0, NAMEV!1 := #131523, #126424
+              BLOCK := FINDSYM(NAMEV, TRUE)
+              NEED('/')
+           $)
+      OR   IF FIRST DO
+           $( NAMEV!0, NAMEV!1 := #131523, #126424      // .$$$$.
+              BLOCK := FINDSYM(NAMEV, TRUE)
+           $)
+      FIRST := FALSE
+      $( Y := SYM()
+         UNLESS Y!Y.CLASS<=C.VAR & Y!Y.COM=0 & Y ~= BLOCK!Y.VAL DO
+            ERR("Not possible in COMMON:", Y+Y.NAME)
+         Y!Y.CLASS := C.VAR
+         DIMS(Y)
+         TEST BLOCK!Y.DIMS=0 THEN BLOCK!Y.DIMS := Y
+         OR BLOCK!Y.VAL!Y.COM := Y
+         BLOCK!Y.VAL := Y
+         UNLESS TRY(',') BREAK
+      $) REPEATUNTIL CH()='/'
+   $)
+$)
+
+// An entry for each name: link, symbol, first of its group, number of
+// subscripts, the subscripts.
+
+AND EQUIVSTMT() BE
+$( LET FIRST = TRUE
+   NEED('(')
+   $( LET Y, Q, N = SYM(), PERM(11), 0
+      IF Y!Y.CLASS=C.NONE DO Y!Y.CLASS := C.VAR
+      Q!1, Q!2 := Y, FIRST
+      IF TRY('(') DO
+      $( $( N := N+1
+            Q!(3+N) := NUMBER()
+         $) REPEATWHILE TRY(',')
+         NEED(')')
+      $)
+      Q!3, FIRST := N, FALSE
+      TEST EQFIRST=0 THEN EQFIRST := Q OR !EQLAST := Q
+      EQLAST := Q
+   $) REPEATWHILE TRY(',')
+   NEED(')')
+$) REPEATWHILE TRY(',')
+
+AND IMPLICITSTMT() BE
+$( LET T = TYPEKEY()
+   IF T=0 DO ERR("Syntax error", 0)
+   NEED('(')
+   $( LET A = CH()
+      LET B = A
+      P := P+1
+      IF TRY('-') DO $( B := CH(); P := P+1 $)
+      UNLESS LETTER(A) & LETTER(B) DO ERR("Syntax error", 0)
+      FOR C = A TO B DO IMPL!(C-'A'+1) := T
+   $) REPEATWHILE TRY(',')
+   NEED(')')
+$) REPEATWHILE TRY(',')
+
+AND EXTERNALSTMT() BE
+$( LET Y = SYM()
+   Y!Y.CLASS := Y!Y.CLASS=C.DUMMY -> C.DPROC, C.PROC
+$) REPEATWHILE TRY(',')
+
+// All declarations have been read: give arrays in COMMON and EQUIVALENCE
+// their places. The place of the others follows when they are used.
+
+AND ALLOCATE() BE UNLESS ALLOCED DO
+$( LET Q, LASTY, LASTOFF, B = EQFIRST, 0, 0, SYMLIST
+   UNTIL Q=0 DO
+   $( LET Y, OFF, SIZE = Q!1, 0, 1
+      FOR I = 1 TO Q!3 DO
+      $( OFF := OFF + (Q!(3+I)-1)*SIZE
+         IF I<Q!3 DO SIZE := SIZE * (Y!Y.DIMS!I!2)
+      $)
+      OFF := OFF*SIZEOF(TYPEOF(Y))
+      UNLESS Q!2 DO JOIN(LASTY, LASTOFF, Y, OFF)
+      LASTY, LASTOFF := Y, OFF
+      Q := !Q
+   $)
+   UNTIL B=0 DO                         // the COMMON blocks
+   $( IF B!Y.CLASS=C.BLOCK DO
+      $( LET Y, A = B!Y.DIMS, 0
+         UNTIL Y=0 DO
+         $( UNLESS TYPEOF(Y)=T.BYTE DO A := (A+1) & ~1
+            PLACECLASS(Y, B, A - Y!Y.OFF)
+            A := A + SPACEOF(Y)
+            IF A>B!Y.SIZE DO B!Y.SIZE := A
+            Y := Y!Y.COM
+         $)
+      $)
+      B := B!Y.NEXT
+   $)
+   B := SYMLIST
+   UNTIL B=0 DO                         // the others with EQUIVALENCE
+   $( IF B!Y.ROOT~=B & B!Y.SECT=X.NONE DO
+      $( LET LOW, HIGH, Y = 0, 0, SYMLIST
+         UNTIL Y=0 DO
+         $( IF Y!Y.ROOT=B!Y.ROOT DO
+            $( LET H = Y!Y.OFF + SPACEOF(Y)
+               IF Y!Y.OFF<LOW DO LOW := Y!Y.OFF
+               IF H>HIGH DO HIGH := H
+            $)
+            Y := Y!Y.NEXT
+         $)
+         DATASIZE := (DATASIZE+1) & ~1
+         PLACECLASS(B, X.DATA, DATASIZE-LOW)
+         DATASIZE := DATASIZE+HIGH-LOW
+      $)
+      B := B!Y.NEXT
+   $)
+   ALLOCED := TRUE
+$)
+
+// Address OFFA of A is the same as OFFB of B.
+
+AND JOIN(A, OFFA, B, OFFB) BE
+$( LET ROOT, D, Y = B!Y.ROOT, A!Y.OFF+OFFA-B!Y.OFF-OFFB, SYMLIST
+   IF ROOT=A!Y.ROOT RETURN
+   UNTIL Y=0 DO
+   $( IF Y!Y.ROOT=ROOT DO
+         Y!Y.ROOT, Y!Y.OFF := A!Y.ROOT, Y!Y.OFF+D
+      Y := Y!Y.NEXT
+   $)
+$)
+
+AND PLACECLASS(Y, SECT, BASE) BE        // Y and all that share its store
+$( LET Z = SYMLIST
+   UNTIL Z=0 DO
+   $( IF Z!Y.ROOT=Y!Y.ROOT & Z!Y.CLASS=C.VAR DO
+      $( UNLESS Z!Y.SECT=X.NONE | Z!Y.SECT=SECT & Z!Y.ADDR=BASE+Z!Y.OFF DO
+            ERR("Two places for", Z+Y.NAME)
+         Z!Y.SECT, Z!Y.ADDR := SECT, BASE+Z!Y.OFF
+         IF SECT>X.NONE DO
+         $( LET H = Z!Y.ADDR + SPACEOF(Z)
+            IF Z!Y.ADDR<0 DO ERR("COMMON extended to the left by", Z+Y.NAME)
+            IF H>SECT!Y.SIZE DO SECT!Y.SIZE := H
+         $)
+      $)
+      Z := Z!Y.NEXT
+   $)
+$)
+
+// ------------------------------------------------------------------- DATA
+
+AND DATAITEM() = VALOF
+$( LET L, E = 0, 0
+   UNLESS TRY('(') RESULTIS PRIMARY()
+   E := @L
+   $( LET Q = P
+      IF L~=0 & TRYNAME() IF CH()='=' DO
+      $( LET Y, T = FINDSYM(NAMEV, FALSE), TEMP(6)
+         NEED('=')
+         T!0, T!1, T!2 := N.DO, L, Y
+         T!3 := INTEXPR()
+         NEED(',')
+         T!4 := INTEXPR()
+         T!5 := TRY(',') -> INTEXPR(), INTNODE(1)
+         NEED(')')
+         RESULTIS T
+      $)
+      P := Q
+      $( LET C = CELL(0, DATAITEM())
+         !E := C
+         E := C
+      $)
+   $) REPEATWHILE TRY(',')
+   ERR("Syntax error", 0)
+$)
+
+AND DATAVALUE() = VALOF
+$( LET NEG, T = TRY('-'), 0
+   UNLESS NEG DO TRY('+')
+   T := CH()='T' -> VALOF $( P := P+1; RESULTIS MK(N.INT, T.LOG, -1, 0) $),
+        CH()='F' -> VALOF $( P := P+1; RESULTIS MK(N.INT, T.LOG, 0, 0) $),
+        PRIMARY()
+   UNLESS T!0<=N.STR DO ERR("Constant expected", 0)
+   RESULTIS NEG -> NEGATE(T), T
+$)
+
+AND NEXTVALUE() BE                      // to DNODE
+$( DPOS := 0
+   IF DREP>0 DO $( DREP := DREP-1; RETURN $)
+   UNLESS DREP=0 DO UNLESS TRY(',') DO ERR("Not enough values in DATA", 0)
+   DREP, DNODE := 0, DATAVALUE()
+   IF TRY('**') DO
+   $( DREP := DNODE!2 - 1
+      DNODE := DATAVALUE()
+   $)
+$)
+
+AND CONSTVALUE(T) = VALOF               // a subscript or limit in DATA
+   SWITCHON T!0 INTO
+   $( CASE N.INT: RESULTIS T!2
+      CASE N.VAR: RESULTIS T!2!Y.VAL
+      CASE N.NEG: RESULTIS -CONSTVALUE(T!2)
+      CASE N.ADD: RESULTIS CONSTVALUE(T!2)+CONSTVALUE(T!3)
+      CASE N.SUB: RESULTIS CONSTVALUE(T!2)-CONSTVALUE(T!3)
+      CASE N.MUL: RESULTIS CONSTVALUE(T!2)*CONSTVALUE(T!3)
+      CASE N.DIV: RESULTIS CONSTVALUE(T!2)/CONSTVALUE(T!3)
+      DEFAULT:    ERR("Constant expected", 0)
+   $)
+
+AND FILL(T) BE                          // give item T its values
+$( LET Y, SIZE, N = T!2, SIZEOF(T!1), 1
+   IF T!0=N.DO DO
+   $( LET I, LAST, STEP = CONSTVALUE(T!3), CONSTVALUE(T!4), CONSTVALUE(T!5)
+      $( LET L = T!1
+         UNTIL L=0 DO
+         $( Y!Y.VAL := I
+            FILL(L!1)
+            L := !L
+         $)
+         I := I+STEP
+      $) REPEATUNTIL (STEP<0 -> I<LAST, I>LAST)
+      RETURN
+   $)
+   UNLESS (T!0=N.VAR | T!0=N.EL) & Y!Y.CLASS=C.VAR DO
+      ERR("Not possible in DATA", 0)
+   $( LET A = Y!Y.ADDR
+      TEST T!0=N.EL THEN A := A + CONSTVALUE(INDEX(T))*SIZE
+      OR IF Y!Y.DIMS~=0 DO N := SPACEOF(Y)/SIZE
+      DPOS := 0
+      FOR I = 1 TO N DO
+      $( IF DPOS=0 DO NEXTVALUE()
+         UNLESS DV!0=Y!Y.SECT & DV!1=A DO SETLOC(Y!Y.SECT, A)
+         DATAWORD(T!1, SIZE)
+         A := A+SIZE
+         DV!0, DV!1 := Y!Y.SECT, A
+      $)
+      DPOS := 0
+   $)
+$)
+
+// Write one element. A text goes on in the next element if it is longer.
+
+AND DATAWORD(TYPE, SIZE) BE
+$( LET T = DNODE
+   IF T!0=N.STR DO
+   $( LET END, QUOTED = T!3+T!4, T!2=-2
+      IF DPOS=0 DO DPOS := T!3
+      FOR I = 1 TO SIZE DO
+         TEST DPOS<END
+         THEN $( EMITB(STMT%DPOS)
+                 IF QUOTED & STMT%DPOS='*'' DO DPOS := DPOS+1
+                 DPOS := DPOS+1
+              $)
+         OR   EMITB('*S')
+      IF DPOS>=END DO DPOS := 0
+      RETURN
+   $)
+   IF TYPE=T.REAL DO
+   $( T := CONVERT(T, T.REAL)
+      EMIT(T!2)
+      EMIT(T!3)
+      RETURN
+   $)
+   $( LET N = T!0=N.REAL -> FIX(T+2), T!2
+      TEST SIZE=1 THEN EMITB(N) OR EMIT(N)
+      IF SIZE=4 DO EMIT(0)
+   $)
+$)
+
+AND DATASTMT() BE
+$( LET L = 0
+   LET E = @L
+   $( LET C = CELL(0, DATAITEM())
+      !E := C
+      E := C
+   $) REPEATWHILE TRY(',')
+   NEED('/')
+   DREP, DV!0 := -1, -1
+   TEST FINAL
+   THEN $( UNTIL L=0 DO $( FILL(L!1); L := !L $)
+           UNLESS DREP=0 DO ERR("Too many values in DATA", 0)
+           SETLOC(X.CODE, LOCV!X.CODE)
+        $)
+   OR   $( DREP := 0
+           NEXTVALUE()
+        $) REPEATWHILE TRY(',')
+   NEED('/')
+   TRY(',')
+$) REPEATUNTIL CH()=0
+
+// --------------------------------------------------------- program units
+
+AND ENTRY() BE                          // save the addresses of the arguments
+$( LET L = ARGLIST
+   IF L=0 RETURN
+   OP1(I.TST, OPER(#25, E.NONE, 0, 0))
+   UNTIL L=0 DO
+   $( OP2(I.MOV, OPER(#25, E.NONE, 0, 0), CELLADDR(L!1))
+      L := !L
+   $)
+$)
+
+AND PROCHEAD(KIND, TYPE) BE
+$( LET Y = SYM()
+   IF PASSNO=1 DO
+   $( LET E = @ARGLIST
+      UNITKIND := KIND
+      UNITNAME!0, UNITNAME!1 := NAMEV!0, NAMEV!1
+      TEST KIND='F'
+      THEN Y!Y.CLASS, Y!Y.TYPE, RESULT := C.VAR, TYPE, Y
+      OR   Y!Y.CLASS := C.STFN
+      IF TRY('(') DO UNLESS TRY(')') DO
+      $( $( LET D, C = SYM(), PERM(2)
+            D!Y.CLASS, D!Y.SECT, D!Y.ADDR := C.DUMMY, X.DATA, DATASIZE
+            DATASIZE := DATASIZE+2
+            C!1 := D
+            !E := C
+            E := C
+         $) REPEATWHILE TRY(',')
+         NEED(')')
+      $)
+      ENDSTMT()
+   $)
+   ENTRY()
+$)
+
+// The first statement of a unit. FALSE: it is an ordinary one, and so the
+// main program begins.
+
+AND HEADER() = VALOF
+$( LET T = 0
+   IF SCAN()~=0 RESULTIS FALSE
+   IF KEY("PROGRAM") DO
+   $( NEEDNAME()
+      ENDSTMT()
+      UNITNAME!0, UNITNAME!1 := NAMEV!0, NAMEV!1
+      CALLLIB("$INI")
+      RESULTIS TRUE
+   $)
+   IF KEY("SUBROUTINE") DO $( PROCHEAD('S', 0); RESULTIS TRUE $)
+   IF KEY("BLOCKDATA") DO
+   $( UNITKIND := 'B'
+      UNITNAME!0, UNITNAME!1 := #127641, #76504         // .DATA.
+      RESULTIS TRUE
+   $)
+   T := TYPEKEY()
+   IF KEY("FUNCTION") DO $( PROCHEAD('F', T); RESULTIS TRUE $)
+   P := 1
+   RESULTIS FALSE
+$)
+
+AND CHECKLABELS() BE FOR I = 0 TO 15 DO
+$( LET L = LABS!I
+   UNTIL L=0 DO
+   $( IF (L!3&1)=0 DO
+      $( WRITEF("?FORTRAN-E-Label %N is missing*N", L!1)
+         ERRORS, UNITERR := ERRORS+1, TRUE
+      $)
+      L := L!2
+   $)
+$)

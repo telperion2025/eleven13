@@ -1,0 +1,527 @@
+// FORTRA: a compiler for FORTRAN IV on the PDP-11 under RT-11.
+//
+//      .FORTRAN PROG           compile PROG.FOR and make PROG.OBJ
+//      .LINK PROG,FORLIB       make PROG.SAV
+//
+// Each program unit is read at least twice. The first pass finds out what
+// the names are and where everything will be, and it is repeated until all
+// jumps have the right length. The last pass writes the object module.
+//
+// The code uses only instructions that every PDP-11 has. A whole number is
+// computed in a register and a real number on the stack. All variables and
+// argument lists have fixed addresses. R5 leads to the arguments, as in
+// DEC's FORTRAN: the number of arguments, then the address of each.
+
+GET "LIBHDR"
+GET "FORHDR"
+
+// ------------------------------------------------------------------ store
+
+LET PERM(N) = VALOF                     // N words that stay
+$( LET V = PERMP
+   PERMP := PERMP+N
+   CHECKROOM()
+   FOR I = 0 TO N-1 DO V!I := 0
+   RESULTIS V
+$)
+
+AND TEMP(N) = VALOF                     // N words until the next statement
+$( TEMPP := TEMPP-N
+   CHECKROOM()
+   RESULTIS TEMPP
+$)
+
+AND CHECKROOM() BE
+$( LET FREE = TEMPP-PERMP
+   IF FREE<LEAST DO LEAST := FREE
+   IF FREE<20 DO FATAL("The program unit is too large")
+$)
+
+AND FATAL(S) BE
+$( WRITEF("?FORTRAN-F-%S, at line %N*N", S, STMTNO)
+   STOP(1)
+$)
+
+AND MK(OP, TYPE, A, B) = VALOF
+$( LET V = TEMP(4)
+   V!0, V!1, V!2, V!3 := OP, TYPE, A, B
+   RESULTIS V
+$)
+
+AND CELL(A, B) = VALOF
+$( LET V = TEMP(2)
+   V!0, V!1 := A, B
+   RESULTIS V
+$)
+
+AND WRITER50(W) BE
+$( LET S = " ABCDEFGHIJKLMNOPQRSTUVWXYZ$.%0123456789"
+   LET H = MULDIV(W>>1, 1, 800)         // W is unsigned
+   LET L = W - H*1600
+   IF H>0 DO WRCH(S%(H+1))
+   IF L>0 DO WRCH(S%(L/40+1))
+   IF L REM 40 > 0 DO WRCH(S%(L REM 40 + 1))
+$)
+
+AND SAYNAME(N) BE $( WRITER50(N!0); WRITER50(N!1) $)
+
+AND ERR(S, N) BE                        // N: 0 or a name
+$( WRITEF("?FORTRAN-E-Line %N: %S", STMTNO, S)
+   UNLESS N=0 DO $( WRCH('*S'); SAYNAME(N) $)
+   NEWLINE()
+   ERRORS := ERRORS+1
+   UNITERR := TRUE
+   LONGJUMP(ERRP, ERRL)
+$)
+
+// --------------------------------------------------------- reading the file
+
+// The file is read by blocks, so that a program unit can be read again.
+
+AND RCH() = VALOF
+$( LET C = 0
+   $( IF INPTR=512 DO
+      $( INBLK := INBLK+1
+         IF READBLOCK(CH.IN, INBUF, INBLK, 256)<=0 DO
+         $( INPTR, INBLK := 512, INBLK-1
+            RESULTIS ENDSTREAMCH
+         $)
+         INPTR := 0
+      $)
+      C := INBUF%INPTR & #177
+      INPTR := INPTR+1
+      IF C=26 DO $( INPTR := INPTR-1; RESULTIS ENDSTREAMCH $)
+   $) REPEATWHILE C=0 | C='*C'
+   RESULTIS C='*P' -> '*N', C
+$)
+
+// Read the next line that is not a comment to LINE, from character LINEPOS
+// on. NEXTLAB is its label, or -1 if it continues a statement.
+
+AND READLINE() BE
+$( LET C, N, CONT, COL, TAB = 0, 0, FALSE, 1, FALSE
+   LINEL := 0
+   LINEBLK, LINEPTR, LINELN := INBLK, INPTR, LINENO
+   C := RCH()
+   IF C=ENDSTREAMCH DO $( ENDFILE := TRUE; NEXTLAB := 0; RETURN $)
+   LINENO := LINENO+1
+   IF C='*N' LOOP
+   IF C='C' | C='c' | C='**' | C='!' | C='D' | C='d' DO
+   $( UNTIL C='*N' | C=ENDSTREAMCH DO C := RCH()
+      LOOP
+   $)
+   UNTIL COL>6 | C='*N' | C=ENDSTREAMCH DO
+   $( TEST C='*T'
+      THEN $( C := RCH()
+              IF '1'<=C<='9' DO $( CONT := TRUE; C := RCH() $)
+              COL, TAB := 7, TRUE
+              BREAK
+           $)
+      OR   TEST COL=6
+           THEN IF C~='*S' & C~='0' DO CONT := TRUE
+           OR   TEST '0'<=C<='9' THEN N := N*10+C-'0'
+                OR UNLESS C='*S' BREAK  // it begins too early
+      COL := COL+1
+      C := RCH()
+   $)
+   NEXTLAB := CONT -> -1, N
+   UNTIL C='*N' | C=ENDSTREAMCH DO
+   $( IF (TAB | COL<=72) & LINEL<200 DO
+      $( LINEL := LINEL+1
+         LINE%LINEL := C
+      $)
+      COL := COL+1
+      C := RCH()
+   $)
+   WHILE LINEL>0 & (LINE%LINEL='*S' | LINE%LINEL='*T') DO LINEL := LINEL-1
+   IF LINEL=0 & NOT CONT LOOP
+   RETURN
+$) REPEAT
+
+// Collect a statement, without comments that begin with !. The text is
+// STMT%1 to STMT%SL, and a 0 follows.
+
+AND READSTMT() = VALOF
+$( LET QUOTE = FALSE
+   IF ENDFILE RESULTIS FALSE
+   LAB, SL, STMTNO := NEXTLAB, 0, LINENO
+   IF LAB<0 DO LAB := 0
+   $( FOR I = 1 TO LINEL DO
+      $( LET C = LINE%I
+         IF C='*'' DO QUOTE := NOT QUOTE
+         IF C='!' & NOT QUOTE BREAK
+         IF SL>=STMTSIZE-2 DO FATAL("Statement too long")
+         SL := SL+1
+         STMT%SL := C
+      $)
+      READLINE()
+   $) REPEATWHILE NEXTLAB=-1 & NOT ENDFILE
+   STMT%(SL+1), P := 0, 1
+   TEMPP := TEMPTOP
+   RESULTIS TRUE
+$)
+
+AND STARTREAD() BE                      // go back to the start of the unit
+$( INBLK, INPTR, LINENO := SAVEBLK, SAVEPTR, SAVELN
+   IF INPTR<512 DO READBLOCK(CH.IN, INBUF, INBLK, 256)
+   ENDFILE := FALSE
+   READLINE()
+$)
+
+// ------------------------------------------------------- parts of statements
+
+AND CH() = VALOF                        // the next character, not a space
+$( WHILE STMT%P='*S' | STMT%P='*T' DO P := P+1
+   RESULTIS CAPITALCH(STMT%P)
+$)
+
+AND TRY(C) = VALOF
+$( UNLESS CH()=C RESULTIS FALSE
+   P := P+1
+   RESULTIS TRUE
+$)
+
+AND NEED(C) BE UNLESS TRY(C) DO
+$( LET S = "? expected"
+   S%1 := C
+   ERR(S, 0)
+$)
+
+AND ENDSTMT() BE UNLESS CH()=0 DO ERR("Syntax error", 0)
+
+AND KEY(S) = VALOF
+$( LET Q = P
+   FOR I = 1 TO S%0 UNLESS TRY(S%I) DO
+   $( P := Q
+      RESULTIS FALSE
+   $)
+   RESULTIS TRUE
+$)
+
+AND LETTER(C) = 'A'<=C<='Z'
+
+AND DIGIT(C) = '0'<=C<='9'
+
+// Read a name to NAMEV, in RADIX-50. Only 6 characters count.
+
+AND TRYNAME() = VALOF
+$( LET N = 0
+   UNLESS LETTER(CH()) RESULTIS FALSE
+   NAMEV!0, NAMEV!1 := 0, 0
+   $( LET C = CH()
+      LET R = LETTER(C) -> C-'A'+1, C='$' -> 27, DIGIT(C) -> C-'0'+30, 0
+      IF R=0 BREAK
+      IF N<6 DO NAMEV!(N/3) := NAMEV!(N/3)*40 + R
+      N, P := N+1, P+1
+   $) REPEAT
+   UNTIL N>=6 DO
+   $( NAMEV!(N/3) := NAMEV!(N/3)*40
+      N := N+1
+   $)
+   RESULTIS TRUE
+$)
+
+AND NEEDNAME() BE UNLESS TRYNAME() DO ERR("Name expected", 0)
+
+AND NUMBER() = VALOF                    // digits; an error if there are none
+$( LET N = 0
+   UNLESS DIGIT(CH()) DO ERR("Number expected", 0)
+   $( N := N*10 + CH() - '0'
+      P := P+1
+   $) REPEATWHILE DIGIT(CH())
+   RESULTIS N
+$)
+
+// ---------------------------------------------------------------- symbols
+
+AND FINDSYM(NAME, BLOCK) = VALOF        // the names of blocks are apart
+$( LET H = HASHV + ((NAME!0 NEQV NAME!1) & (HASHSIZE-1))
+   LET Y = !H
+   UNTIL Y=0 DO
+   $( IF Y!Y.NAME=NAME!0 & Y!(Y.NAME+1)=NAME!1 IF
+         (Y!Y.CLASS=C.BLOCK)=BLOCK RESULTIS Y
+      Y := !Y
+   $)
+   Y := PERM(14)
+   Y!Y.LINK := !H
+   !H := Y
+   Y!Y.NAME, Y!(Y.NAME+1), Y!Y.SECT := NAME!0, NAME!1, X.NONE
+   Y!Y.ROOT := Y
+   IF BLOCK DO Y!Y.CLASS := C.BLOCK
+   TEST SYMLIST=0 THEN SYMLIST := Y OR SYMLAST!Y.NEXT := Y
+   SYMLAST := Y
+   RESULTIS Y
+$)
+
+AND SYM() = VALOF $( NEEDNAME(); RESULTIS FINDSYM(NAMEV, FALSE) $)
+
+AND TYPEOF(Y) = Y!Y.TYPE~=0 -> Y!Y.TYPE,
+                IMPL!((MULDIV(Y!Y.NAME>>1, 1, 800)) & 31)
+
+AND SIZEOF(TYPE) = TYPE=T.INT -> 2, TYPE=T.BYTE -> 1, 4
+
+AND DECLARED(Y) = Y!Y.CLASS=C.VAR | Y!Y.CLASS=C.DUMMY
+
+AND ISARRAY(Y) = DECLARED(Y) & Y!Y.DIMS~=0
+
+// The size in bytes of a variable or array
+
+AND SPACEOF(Y) = VALOF
+$( LET N, D = 1, Y!Y.DIMS
+   UNLESS D=0 FOR I = 1 TO !D DO
+   $( LET T = D!I
+      UNLESS T!0=N.INT DO ERR("Wrong dimension of", Y+Y.NAME)
+      N := N * T!2
+   $)
+   RESULTIS N * SIZEOF(TYPEOF(Y))
+$)
+
+// A new variable gets its place at the end of the first pass or when it is
+// used first, whichever is earlier, but never before the declarations end.
+
+AND PLACE(Y) BE IF Y!Y.CLASS=C.VAR & Y!Y.SECT=X.NONE DO
+$( LET N = SPACEOF(Y)
+   DATASIZE := (DATASIZE+1) & ~1
+   Y!Y.SECT, Y!Y.ADDR := X.DATA, DATASIZE
+   DATASIZE := DATASIZE+N
+$)
+
+AND USEVAR(Y) = VALOF                   // Y occurs as a variable
+$( IF Y!Y.CLASS=C.NONE DO Y!Y.CLASS := C.VAR
+   UNLESS DECLARED(Y) DO ERR("Not a variable:", Y+Y.NAME)
+   IF ALLOCED DO PLACE(Y)
+   RESULTIS Y
+$)
+
+AND FIXTYPE(Y) BE Y!Y.TYPE := TYPEOF(Y)
+
+// --------------------------------------------------------- object module
+
+AND OBYTE(B) BE
+$( IF OPTR=512 DO
+   $( UNLESS WRITEBLOCK(CH.OUT, OBUF, OBLK, 256) DO
+         FATAL("The object file can not be written")
+      OBLK, OPTR := OBLK+1, 0
+   $)
+   OBUF%OPTR := B
+   OPTR := OPTR+1
+$)
+
+AND RECORD(V, N) BE                     // the first N bytes of V
+$( LET SUM = 1 + ((N+4)&#377) + ((N+4)>>8)
+   OBYTE(1); OBYTE(0); OBYTE(N+4); OBYTE((N+4)>>8)
+   FOR I = 0 TO N-1 DO
+   $( LET B = V%I
+      SUM := SUM+B
+      OBYTE(B)
+   $)
+   OBYTE(-SUM)
+$)
+
+AND FLUSH() BE                          // write TB and RB
+$( IF TN>4 DO
+   $( TB!0, TB!1 := 3, TBSTART
+      RECORD(TB, TN)
+   $)
+   IF RN>2 DO
+   $( RB!0 := 4
+      RECORD(RB, RN)
+   $)
+   TN, RN := 4, 2
+   TBSTART := LOCV!CUR
+$)
+
+AND RWORD(W) BE $( RB%RN := W; RB%(RN+1) := W>>8; RN := RN+2 $)
+
+AND SECTNAME(X, V) BE                   // the RADIX-50 name of a section
+   SWITCHON X INTO
+   $( CASE X.CODE:  V!0, V!1 := #124507, #14710; ENDCASE        // $CODE
+      CASE X.CONST: V!0, V!1 := #124507, #55214; ENDCASE        // $CONST
+      CASE X.DATA:  V!0, V!1 := #124541, #76450; ENDCASE        // $DATA
+      DEFAULT:      V!0, V!1 := X!Y.NAME, X!(Y.NAME+1)
+   $)
+
+// Go on at address A of section X.
+
+AND SETLOC(X, A) BE
+$( IF FINAL DO FLUSH()
+   TEST X<=X.DATA THEN CUR := X OR CUR := 3
+   LOCV!CUR := A
+   IF FINAL DO
+   $( LET N = VEC 1
+      SECTNAME(X, N)
+      RB%RN, RB%(RN+1) := 7, 0
+      RN := RN+2
+      RWORD(N!0); RWORD(N!1); RWORD(A)
+      TBSTART := A
+      FLUSH()
+   $)
+$)
+
+AND ROOM(T, R) BE IF TN+T>TXTMAX | RN+R>RLDMAX DO FLUSH()
+
+AND EMIT(W) BE
+$( IF FINAL DO
+   $( ROOM(2, 0)
+      TB%TN, TB%(TN+1) := W, W>>8
+      TN := TN+2
+   $)
+   LOCV!CUR := LOCV!CUR+2
+$)
+
+AND EMITB(B) BE
+$( IF FINAL DO
+   $( ROOM(1, 0)
+      TB%TN := B
+      TN := TN+1
+   $)
+   LOCV!CUR := LOCV!CUR+1
+$)
+
+// Emit a word that LINK corrects. E.ADR: the address A in section X.
+// E.DISP: the same, relative to the next word. E.GLOB: the global symbol
+// whose name is at X.
+
+AND EMITR(KIND, X, A) BE
+$( IF FINAL DO
+   $( LET N = VEC 1
+      ROOM(2, 8)
+      TEST KIND=E.GLOB THEN N!0, N!1 := X!0, X!1 OR SECTNAME(X, N)
+      RB%RN := KIND=E.GLOB -> 2, KIND=E.ADR -> #15, #16
+      RB%(RN+1) := TN
+      RN := RN+2
+      RWORD(N!0); RWORD(N!1)
+      UNLESS KIND=E.GLOB DO RWORD(A)
+   $)
+   EMIT(0)
+$)
+
+// The routine of the library with the name S, such as "$ADF"
+
+AND EXTERN(S) = VALOF
+$( LET N, Y = VEC 1, EXTLIST
+   N!0, N!1 := 0, 0
+   FOR I = 1 TO 6 DO
+   $( LET C = I<=S%0 -> S%I, '*S'
+      N!((I-1)/3) := N!((I-1)/3)*40 +
+         (LETTER(C) -> C-'A'+1, C='$' -> 27, DIGIT(C) -> C-'0'+30, 0)
+   $)
+   UNTIL Y=0 DO
+   $( IF Y!1=N!0 & Y!2=N!1 RESULTIS Y+1
+      Y := !Y
+   $)
+   Y := PERM(3)
+   Y!0, Y!1, Y!2 := EXTLIST, N!0, N!1
+   EXTLIST := Y
+   RESULTIS Y+1
+$)
+
+// ---------------------------------------------------------- instructions
+
+// An operand: mode and register, and what follows the instruction: a kind
+// (E.NONE and so on), section, number.
+
+AND OPER(MODE, KIND, X, A) = MK(MODE, KIND, X, A)
+
+AND REG(R) = OPER(R, E.NONE, 0, 0)
+
+AND IMM(N) = OPER(#27, E.NUM, 0, N)
+
+AND PUSHED() = OPER(#46, E.NONE, 0, 0)
+
+AND POPPED() = OPER(#26, E.NONE, 0, 0)
+
+AND ATADDR(X, A) = OPER(#37, E.ADR, X, A)
+
+AND PLUS2(D) = VALOF                    // the word after operand D
+   TEST D!0=#26 | D!0=#46 THEN RESULTIS D
+   OR TEST (D!0&#70)=#10 THEN RESULTIS OPER(D!0+#50, E.NUM, 0, 2)
+      OR RESULTIS OPER(D!0, D!1, D!2, D!3+2)
+
+AND EXTEND(D) BE
+   SWITCHON D!1 INTO
+   $( CASE E.NONE: ENDCASE
+      CASE E.NUM:  EMIT(D!3); ENDCASE
+      DEFAULT:     EMITR(D!1, D!2, D!3)
+   $)
+
+AND OP2(OP, S, D) BE                    // OP S,D
+$( EMIT(OP | S!0<<6 | D!0)
+   EXTEND(S)
+   EXTEND(D)
+$)
+
+AND OP1(OP, D) BE $( EMIT(OP | D!0); EXTEND(D) $)
+
+AND CALLLIB(S) BE $( EMIT(#004737); EMITR(E.GLOB, EXTERN(S), 0) $)
+
+AND POPR(R) BE OP2(I.MOV, POPPED(), REG(R))
+
+AND PUSHR(R) BE OP2(I.MOV, REG(R), PUSHED())
+
+// ------------------------------------------------------------ labels, jumps
+
+// A label is a vector: its address, -1 if it is not known, and for a label
+// of the program its number, the next one, and if it belongs to a FORMAT.
+
+AND NEWLAB() = VALOF                    // for the compiler's own use
+$( LET L = 0
+   IF GENN>=MAXLABS DO FATAL("Too many jumps in the program unit")
+   IF PASSNO=1 DO GENV!GENN := -1
+   L := GENV+GENN
+   GENN := GENN+1
+   RESULTIS L
+$)
+
+AND SETLAB(L) BE $( !L := LOCV!X.CODE; DEAD := FALSE $)
+
+AND USERLAB(N) = VALOF
+$( LET H = LABS + (N & 15)
+   LET L = !H
+   UNTIL L=0 DO
+   $( IF L!1=N RESULTIS L
+      L := L!2
+   $)
+   L := PERM(4)
+   L!0, L!1, L!2, L!3 := -1, N, !H, 0
+   !H := L
+   RESULTIS L
+$)
+
+AND LABREF() = VALOF                    // read the number of a label
+$( LET L = USERLAB(NUMBER())
+   L!3 := L!3 | 2                       // it is used in a jump
+   RESULTIS L
+$)
+
+// A jump if the condition is true. All are first taken to be short ones.
+// LONGV has a bit for each jump that turns out to be too long.
+
+AND JUMP(BOP, L) BE
+$( LET LONG, HERE = FALSE, LOCV!X.CODE
+   IF DEAD RETURN
+   IF SITEN>=MAXSITES DO FATAL("Too many jumps in the program unit")
+   LONG := (LONGV!(SITEN>>4) & 1<<(SITEN&15)) ~= 0
+   SITEV!(2*SITEN), SITEV!(2*SITEN+1) := HERE, L
+   SITEN := SITEN+1
+   TEST LONG
+   THEN $( UNLESS BOP=B.BR DO EMIT((BOP NEQV #400) | 2)
+           EMIT(#000137)
+           EMITR(E.ADR, X.CODE, !L)
+        $)
+   OR   EMIT(BOP | ((!L-HERE-2)>>1 & #377))
+   IF BOP=B.BR DO DEAD := TRUE
+$)
+
+AND CHECKJUMPS() BE                     // after a first pass
+   FOR I = 0 TO SITEN-1 DO
+   $( LET L = SITEV!(2*I+1)
+      LET D = !L - SITEV!(2*I) - 2
+      UNLESS -256<=D<=254 | (LONGV!(I>>4) & 1<<(I&15)) ~= 0 DO
+      $( LONGV!(I>>4) := LONGV!(I>>4) | 1<<(I&15)
+         CHANGED := TRUE
+      $)
+   $)
+// FORTRB: the second part of the FORTRAN compiler, for expressions.
+
+GET "FORTRB"

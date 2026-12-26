@@ -1,0 +1,569 @@
+// FORTR2: the overlay of the FORTRAN compiler for executable statements.
+
+GET "LIBHDR"
+GET "FORHDR"
+
+LET OVENTRY(N) = VALOF
+$( SWITCHON N INTO
+   $( CASE V.EXEC:   EXECUTABLE(); ENDCASE
+      CASE V.RETURN: RETURNCODE(); ENDCASE
+      CASE V.DOEND:  DOEND()
+   $)
+   RESULTIS 0
+$)
+
+AND RETURNCODE() BE
+$( IF DEAD RETURN
+   IF UNITKIND='P' DO $( CALLLIB("$EXI"); DEAD := TRUE; RETURN $)
+   IF UNITKIND='F' DO
+   $( LET Y = USEVAR(RESULT)
+      LET D = CELLADDR(Y)
+      OP2(TYPEOF(Y)=T.BYTE -> I.MOVB, I.MOV, D, REG(0))
+      IF TYPEOF(Y)=T.REAL DO OP2(I.MOV, PLUS2(D), REG(1))
+   $)
+   EMIT(#000207)
+   DEAD := TRUE
+$)
+
+AND NOREG(T) = SIMPLE(T) |
+               T!2!Y.CLASS=C.VAR & (T!0=N.VAR | T!0=N.EL & INDEX(T)!0=N.INT)
+
+AND ASSIGN(L, R) BE                     // L := R
+$( LET TYPE = L!1
+   IF TYPE=T.REAL DO
+   $( R := CONVERT(R, T.REAL)
+      IF NOREG(L) DO
+      $( LET D = ACCESS(L, 0)
+         IF (R!0=N.VAR | R!0=N.EL) & NOREG(R) DO
+         $( LET S = ACCESS(R, 0)
+            OP2(I.MOV, S, D)
+            OP2(I.MOV, PLUS2(S), PLUS2(D))
+            RETURN
+         $)
+         STORE(R, D, TYPE)
+         RETURN
+      $)
+      TEST R!0=N.REAL
+      THEN STORE(R, ACCESS(L, 0), TYPE)
+      OR   $( GENP(R)
+              $( LET D = ACCESS(L, 0)
+                 OP2(I.MOV, POPPED(), D)
+                 OP2(I.MOV, POPPED(), PLUS2(D))
+              $)
+           $)
+      RETURN
+   $)
+   R := CONVERT(R, T.INT)
+   IF L!0=N.VAR & R!0=N.ADD & SIMPLE(L) IF R!2!0=N.VAR & R!2!2=L!2 &
+         R!3!0=N.INT DO
+   $( ADDTO(R!3, L)
+      RETURN
+   $)
+   IF NOREG(L) DO $( STORE(R, ACCESS(L, 0), TYPE); RETURN $)
+   $( LET OP = TYPE=T.BYTE -> I.MOVB, I.MOV
+      IF R!0=N.INT & ~(R!2=0) DO
+      $( LET D = ACCESS(L, 0)
+         OP2(OP, IMM(R!2), D)
+         RETURN
+      $)
+      GEN(R, 0)
+      TEST EASY(L)
+      THEN OP2(OP, REG(0), ACCESS(L, 1))
+      OR   $( PUSHR(0)
+              OP2(OP, POPPED(), ACCESS(L, 0))
+           $)
+   $)
+$)
+
+AND ADDTO(T, L) BE                      // L := L+T, both SIMPLE
+   TEST ISINT(T, 1) THEN OP1(I.INC, ACCESSW(L))
+   OR TEST ISINT(T, -1) THEN OP1(I.DEC, ACCESSW(L))
+      OR $( LET S = ACCESSW(T); OP2(I.ADD, S, ACCESSW(L)) $)
+
+AND ASSIGNMENT() BE
+$( LET Q, Y = P, SYM()
+   LET L = 0
+   IF CH()='(' & NOT ISARRAY(Y) DO
+   $( STFNDEF(Y)
+      RETURN
+   $)
+   P := Q
+   L := PRIMARY()
+   UNLESS L!0=N.VAR & L!2!Y.DIMS=0 | L!0=N.EL DO
+      ERR("Not a variable:", Y+Y.NAME)
+   NEED('=')
+   $( LET R = EXPR()
+      ENDSTMT()
+      ASSIGN(L, R)
+   $)
+$)
+
+// Y(A,B) = expression. While the expression is read, the symbols of A and B
+// are variables of their own; copies of them are in the list Y.DIMS.
+
+AND STFNDEF(Y) BE
+$( LET L, E, D, SAVED, N, T = NEWLAB(), 0, 0, 0, 0, 0
+   LET ENTRYLAB = NEWLAB()
+   IF PASSNO=1 DO
+   $( UNLESS Y!Y.CLASS=C.NONE DO ERR("Array without dimension:", Y+Y.NAME)
+      Y!Y.CLASS := C.STFN
+      E := Y+Y.DIMS
+      NEED('(')
+      $( LET A, C, F = SYM(), PERM(2), PERM(14)
+         DATASIZE := (DATASIZE+1) & ~1
+         F!Y.NAME, F!(Y.NAME+1), F!Y.TYPE := A!Y.NAME, A!(Y.NAME+1), TYPEOF(A)
+         F!Y.CLASS, F!Y.SECT, F!Y.ADDR := C.VAR, X.DATA, DATASIZE
+         DATASIZE := DATASIZE+4
+         C!1 := F
+         !E := C
+         E := C
+      $) REPEATWHILE TRY(',')
+      P := 1
+      SYM()
+   $)
+   UNTIL TRY('=') DO P := P+1
+   D := Y!Y.DIMS
+   UNTIL D=0 DO                         // put the arguments in place
+   $( LET F = D!1
+      LET A = FINDSYM(F+Y.NAME, FALSE)
+      LET S = TEMP(14)
+      FOR I = 0 TO 13 DO S!I := A!I
+      SAVED := CELL(SAVED, S)
+      A!Y.TYPE, A!Y.CLASS, A!Y.SECT := F!Y.TYPE, F!Y.CLASS, F!Y.SECT
+      A!Y.ADDR, A!Y.DIMS := F!Y.ADDR, 0
+      D := !D
+   $)
+   T := EXPR()
+   DEAD := FALSE
+   JUMP(B.BR, L)
+   Y!Y.VAL := ENTRYLAB
+   SETLAB(ENTRYLAB)
+   T := CONVERT(T, TYPEOF(Y))
+   TEST T!1=T.REAL
+   THEN $( GENP(T)
+           POPR(0)
+           POPR(1)
+        $)
+   OR   GEN(T, 0)
+   EMIT(#000207)
+   SETLAB(L)
+   UNTIL SAVED=0 DO
+   $( LET S = SAVED!1
+      LET A = FINDSYM(S+Y.NAME, FALSE)
+      FOR I = Y.TYPE TO Y.DIMS DO A!I := S!I
+      SAVED := !SAVED
+   $)
+   ENDSTMT()
+$)
+
+AND IFSTMT() BE
+$( LET T, L = 0, 0
+   NEED('(')
+   T := EXPR()
+   NEED(')')
+   IF DIGIT(CH()) DO $( ARITHIF(NUMERIC(T)); RETURN $)
+   T := LOGICAL(T)
+   $( LET Q = P
+      IF KEY("GOTO") & DIGIT(CH()) DO   // jump at once
+      $( LET TARGET = LABREF()
+         ENDSTMT()
+         COND(T, TRUE, TARGET)
+         RETURN
+      $)
+      P := Q
+   $)
+   L := NEWLAB()
+   COND(T, FALSE, L)
+   DEAD := FALSE
+   EXECUTABLE()
+   SETLAB(L)
+$)
+
+AND ARITHIF(T) BE
+$( LET A, B, C = LABREF(), 0, 0
+   NEED(',')
+   B := LABREF()
+   NEED(',')
+   C := LABREF()
+   ENDSTMT()
+   TEST T!1=T.REAL THEN TESTREAL(T) OR COMPARE(MK(N.NE, T.LOG, T, INTNODE(0)))
+   IF A=B & B=C DO $( IFJUMP(B.BR, A); RETURN $)
+   TEST A=C THEN $( IFJUMP(B.NE, A); IFJUMP(B.EQ, B) $)
+   OR TEST A=B THEN $( IFJUMP(B.LE, A); IFJUMP(B.GT, C) $)
+      OR TEST B=C THEN $( IFJUMP(B.LT, A); IFJUMP(B.GE, C) $)
+         OR $( IFJUMP(B.LT, A); IFJUMP(B.EQ, B); IFJUMP(B.GT, C) $)
+   DEAD := TRUE
+$)
+
+AND IFJUMP(BOP, L) BE UNLESS L!1=NEXTLAB DO JUMP(BOP, L)
+
+AND GOTOSTMT() BE
+$( IF DIGIT(CH()) DO
+   $( LET L = LABREF()
+      ENDSTMT()
+      JUMP(B.BR, L)
+      RETURN
+   $)
+   TEST TRY('(')
+   THEN $( LET N, L, E, OUT = 0, 0, 0, NEWLAB()
+           LET TABLE.ADDR = 0
+           E := @L
+           $( LET C = CELL(0, LABREF())
+              N := N+1
+              !E := C
+              E := C
+           $) REPEATWHILE TRY(',')
+           NEED(')')
+           TRY(',')
+           GEN(INTEXPR(), 0)
+           ENDSTMT()
+           OP1(I.ASL, REG(0))
+           JUMP(B.LE, OUT)
+           OP2(I.CMP, REG(0), IMM(2*N))
+           JUMP(B.GT, OUT)
+           TABLE.ADDR := CONSTSPACE(2*N)
+           OP1(I.JMP, OPER(#70, E.ADR, X.CONST, TABLE.ADDR-2))
+           SETLOC(X.CONST, TABLE.ADDR)
+           UNTIL L=0 DO $( EMITR(E.ADR, X.CODE, !(L!1)); L := !L $)
+           SETLOC(X.CODE, LOCV!X.CODE)
+           SETLAB(OUT)
+        $)
+   OR   $( GEN(PRIMARY(), 0)            // GO TO I, or GO TO I,(labels)
+           EMIT(#000110)
+           DEAD := TRUE
+        $)
+$)
+
+AND ASSIGNSTMT() BE                     // ASSIGN label TO variable
+$( LET L, T = LABREF(), 0
+   UNLESS KEY("TO") DO ERR("TO expected", 0)
+   T := PRIMARY()
+   ENDSTMT()
+   UNLESS SIMPLE(T) DO ERR("Wrong variable", 0)
+   OP2(I.MOV, OPER(#27, E.ADR, X.CODE, !L), ACCESSW(T))
+$)
+
+// DO loops. An entry of DOSTACK: number of the last label, label of the
+// start, variable, limit, step, and two symbols for hidden variables.
+
+AND HIDDEN(Y, T) = VALOF                // a hidden variable with the value T
+$( Y!Y.CLASS, Y!Y.TYPE, Y!Y.DIMS := C.VAR, T.INT, 0
+   Y!Y.SECT, Y!Y.ADDR := X.CONST, CONSTSPACE(2)
+   STORE(T, CELLADDR(Y), T.INT)
+   RESULTIS Y
+$)
+
+AND DOBEGIN(LASTLAB) BE                 // P is at the variable
+$( LET D, Y = DOSTACK+DON*36, SYM()
+   LET FIRST, LIMIT, STEP, V = 0, 0, 0, 0
+   IF DON=MAXDO DO ERR("Too many DO loops in one another", 0)
+   V := MK(N.VAR, TYPEOF(Y), USEVAR(Y), 0)
+   UNLESS SIMPLE(V) & Y!Y.DIMS=0 DO
+      ERR("The variable of DO must be an integer:", Y+Y.NAME)
+   NEED('=')
+   FIRST := INTEXPR()
+   NEED(',')
+   LIMIT := INTEXPR()
+   STEP := TRY(',') -> INTEXPR(), INTNODE(1)
+   ASSIGN(V, FIRST)
+   D!0, D!1, D!2, D!3, D!4 := LASTLAB, NEWLAB(), Y, 0, 0
+   TEST LIMIT!0=N.INT THEN D!5 := LIMIT!2 OR D!3 := HIDDEN(D+8, LIMIT)
+   TEST STEP!0=N.INT THEN D!6 := STEP!2 OR D!4 := HIDDEN(D+22, STEP)
+   SETLAB(D!1)
+   DON := DON+1
+$)
+
+AND DOVALUE(Y, N) = Y=0 -> INTNODE(N), MK(N.VAR, T.INT, Y, 0)
+
+AND DOEND() BE                          // of the innermost loop
+$( LET D = DOSTACK+(DON-1)*36
+   LET V, LIMIT = DOVALUE(D!2, 0), DOVALUE(D!3, D!5)
+   LET STEP = DOVALUE(D!4, D!6)
+   ADDTO(STEP, V)
+   TEST STEP!0=N.INT
+   THEN JUMP(COMPARE(MK(STEP!2<0 -> N.GE, N.LE, T.LOG, V, LIMIT)), D!1)
+   OR   $( LET DOWN, OUT = NEWLAB(), NEWLAB()
+           OP1(I.TST, ACCESSW(STEP))
+           JUMP(B.LT, DOWN)
+           JUMP(COMPARE(MK(N.LE, T.LOG, V, LIMIT)), D!1)
+           JUMP(B.BR, OUT)
+           SETLAB(DOWN)
+           JUMP(COMPARE(MK(N.GE, T.LOG, V, LIMIT)), D!1)
+           SETLAB(OUT)
+        $)
+   DON := DON-1
+$)
+
+AND DOSTMT() BE
+$( LET N = 0
+   N := NUMBER()
+   IF N=0 DO ERR("Label expected", 0)
+   TRY(',')
+   DOBEGIN(N)
+   ENDSTMT()
+$)
+
+AND CALLSTMT() BE
+$( LET Y, L = SYM(), 0
+   IF Y!Y.CLASS=C.NONE DO Y!Y.CLASS := C.PROC
+   IF Y!Y.CLASS=C.DUMMY DO Y!Y.CLASS := C.DPROC
+   UNLESS Y!Y.CLASS=C.PROC | Y!Y.CLASS=C.DPROC DO
+      ERR("Not a subroutine:", Y+Y.NAME)
+   IF TRY('(') DO L := EXPLIST()
+   ENDSTMT()
+   GENCALL(Y, L)
+$)
+
+// ---------------------------------------------------------- input, output
+
+AND PUSHLAB(L) BE
+   TEST L=0 THEN OP1(I.CLR, PUSHED())
+   OR OP2(I.MOV, OPER(#27, E.ADR, X.CODE, !L), PUSHED())
+
+AND FORMATARG() = VALOF                 // the operand for a format's address
+$( IF DIGIT(CH()) DO
+   $( LET L = USERLAB(NUMBER())
+      L!3 := L!3 | 4
+      RESULTIS OPER(#27, E.ADR, X.CONST, !L)
+   $)
+   IF TRY('**') RESULTIS IMM(1)
+   $( LET D = ARGUMENT(PRIMARY())
+      RESULTIS D=0 -> REG(0), D
+   $)
+$)
+
+AND PUSHWORD(T) BE
+   TEST SIMPLE(T) THEN OP2(I.MOV, ACCESSW(T), PUSHED())
+   OR $( GEN(T, 0); PUSHR(0) $)
+
+// Pushed for $RDS and $WRS: address after an error, address at the end of
+// the file, format, number of the record, unit
+
+AND TRANSFER(READING, UNIT) BE          // UNIT 0: a list in parentheses
+$( LET E, F, REC, FMT, U = 0, 0, INTNODE(0), IMM(0), INTNODE(UNIT)
+   IF READING & UNIT=0 & CH()~='(' DO UNIT, U := 5, INTNODE(5)
+   TEST UNIT~=0
+   THEN $( FMT := FORMATARG()
+           TRY(',')
+        $)
+   OR   $( NEED('(')
+           U := INTEXPR()
+           IF TRY('*'') DO REC := INTEXPR()
+           WHILE TRY(',') DO
+           $( LET Q = P
+              TEST KEY("END=") THEN E := LABREF()
+              OR TEST KEY("ERR=") THEN F := LABREF()
+                 OR $( P := Q; FMT := FORMATARG() $)
+           $)
+           NEED(')')
+        $)
+   PUSHLAB(F)
+   PUSHLAB(E)
+   OP2(I.MOV, FMT, PUSHED())
+   PUSHWORD(REC)
+   PUSHWORD(U)
+   CALLLIB(READING -> "$RDS", "$WRS")
+   IOLIST()
+   ENDSTMT()
+   CALLLIB("$IOE")
+$)
+
+AND CODESTMT(NAME) BE                   // ENCODE and DECODE
+$( LET N, FMT = 0, 0
+   NEED('(')
+   PUSHWORD(INTEXPR())
+   NEED(',')
+   FMT := FORMATARG()
+   NEED(',')
+   OP2(I.MOV, FMT, PUSHED())
+   $( LET D = ARGUMENT(PRIMARY())
+      OP2(I.MOV, D=0 -> REG(0), D, PUSHED())
+   $)
+   NEED(')')
+   CALLLIB(NAME)
+   IOLIST()
+   ENDSTMT()
+   CALLLIB("$IOE")
+$)
+
+AND IOLIST() BE UNLESS CH()=0 DO
+   IOITEM() REPEATWHILE TRY(',')
+
+// "(list, I=1,N)". The loop begins before its list, but it is written
+// after it. The result is where, or 0 if there is no such loop at P.
+
+AND IMPLIEDDO() = VALOF
+$( LET DEPTH, I, COMMA = 0, P, 0
+   $( LET C = STMT%I
+      SWITCHON C INTO
+      $( CASE 0:    RESULTIS 0
+         CASE '(':  DEPTH := DEPTH+1; ENDCASE
+         CASE ')':  DEPTH := DEPTH-1
+                    IF DEPTH=0 RESULTIS 0
+                    ENDCASE
+         CASE ',':  IF DEPTH=1 DO COMMA := I; ENDCASE
+         CASE '=':  IF DEPTH=1 RESULTIS COMMA; ENDCASE
+         CASE '*'': I := I+1 REPEATUNTIL STMT%I='*'' | STMT%I=0
+      $)
+      I := I+1
+   $) REPEAT
+$)
+
+AND IOITEM() BE
+$( LET SPEC, T = CH()='(' -> IMPLIEDDO(), 0, 0
+   UNLESS SPEC=0 DO
+   $( LET Q, END = P+1, 0
+      P := SPEC+1
+      DOBEGIN(-1)
+      NEED(')')
+      END := P
+      P := Q
+      IOITEM() REPEATWHILE TRY(',') & P<=SPEC
+      DOEND()
+      P := END
+      RETURN
+   $)
+   T := EXPR()
+   TEST T!0=N.VAR & T!2!Y.DIMS~=0
+   THEN $( LET D, N = T!2!Y.DIMS, INTNODE(1)
+           FOR I = 1 TO !D DO N := INTOP(N.MUL, N, D!I)
+           PUSHWORD(N)
+           ITEMADDR(T)
+           POPR(1)
+        $)
+   OR   $( LET N = T!0=N.STR -> T!4, 1
+           ITEMADDR(T)
+           OP2(I.MOV, IMM(N), REG(1))
+        $)
+   OP2(I.MOV, IMM(T!1), REG(2))
+   CALLLIB("$IOV")
+$)
+
+AND ITEMADDR(T) BE
+$( LET D = ARGUMENT(T)
+   UNLESS D=0 DO OP2(I.MOV, D, REG(0))
+$)
+
+AND UNITSTMT(NAME) BE                   // REWIND and the like
+$( LET T = INTEXPR()
+   ENDSTMT()
+   GEN(T, 0)
+   CALLLIB(NAME)
+$)
+
+AND CALLNAMED(S, L) BE                  // a library routine with arguments
+$( LET Y, N = TEMP(14), EXTERN(S)
+   Y!Y.CLASS, Y!Y.NAME, Y!(Y.NAME+1) := C.PROC, N!0, N!1
+   GENCALL(Y, L)
+$)
+
+// OPEN and CLOSE: a list of numbers of keywords and their values
+
+AND OPENSTMT(NAME) BE
+$( LET L, E = 0, 0
+   E := @L
+   NEED('(')
+   $( LET K, V, C = 0, 0, 0
+      LET Q = P
+      K := KEY("UNIT=") -> 1, KEY("NAME=") -> 2, KEY("FILE=") -> 2,
+           KEY("TYPE=") -> 3, KEY("ACCESS=") -> 4, KEY("FORM=") -> 5,
+           KEY("RECORDSIZE=") -> 6, KEY("ASSOCIATEVARIABLE=") -> 7,
+           KEY("READONLY") -> 8, KEY("DISPOSE=") -> 9, KEY("DISP=") -> 9,
+           KEY("INITIALSIZE=") -> 10, KEY("CARRIAGECONTROL=") -> 11,
+           KEY("ERR=") -> 12, KEY("BUFFERCOUNT=") -> 13,
+           KEY("MAXREC=") -> 14, KEY("EXTENDSIZE=") -> 15,
+           KEY("NOSPANBLOCKS") -> 16, KEY("SHARED") -> 17, 0
+      IF K=0 DO TEST L=0 THEN K := 1 OR ERR("Unknown keyword", 0)
+      V := K=12 -> MK(N.LAB, T.INT, LABREF(), 0),
+           K=8 | K=16 | K=17 -> INTNODE(1), EXPR()
+      C := CELL(0, INTNODE(K))
+      !E := C
+      E := CELL(0, V)
+      !C := E
+   $) REPEATWHILE TRY(',')
+   NEED(')')
+   ENDSTMT()
+   CALLNAMED(NAME, L)
+$)
+
+AND DEFINESTMT() BE                     // DEFINE FILE U(M,N,U,V)
+$( LET U, L = 0, 0
+   U := PRIMARYUNIT()
+   NEED('(')
+   L := EXPLISTU()
+   ENDSTMT()
+   CALLNAMED("$DEF", CELL(L, U))
+$)
+
+AND PRIMARYUNIT() = VALOF
+$( IF DIGIT(CH()) RESULTIS INTNODE(NUMBER())
+   $( LET Y = SYM()
+      RESULTIS MK(N.VAR, TYPEOF(Y), USEVAR(Y), 0)
+   $)
+$)
+
+AND EXPLISTU() = VALOF                  // M, N, U, V: without the letter U
+$( LET M = INTEXPR()
+   LET N, V = 0, 0
+   NEED(',')
+   N := INTEXPR()
+   UNLESS KEY(",U,") DO ERR("Syntax error", 0)
+   V := EXPR()
+   NEED(')')
+   RESULTIS CELL(CELL(CELL(0, V), N), M)
+$)
+
+AND STOPSTMT(NAME) BE                   // STOP and PAUSE, perhaps with a text
+$( TEST CH()=0 THEN OP1(I.CLR, REG(0))
+   OR TEST CH()='*'' THEN ITEMADDR(QUOTED())
+      OR $( LET A = P
+            P := SL+1
+            ITEMADDR(STRNODE(A, SL-A+1, FALSE))
+         $)
+   CALLLIB(NAME)
+$)
+
+// ------------------------------------------------------- one statement
+
+AND EXECUTABLE() BE                     // also after a logical IF
+$( LET KIND = SCAN()
+   LET Q = P
+   IF KEY("IF(") DO
+   $( LET DEPTH, I = 1, P
+      UNTIL DEPTH=0 | STMT%I=0 DO       // or is it an array IF?
+      $( IF STMT%I='(' DO DEPTH := DEPTH+1
+         IF STMT%I=')' DO DEPTH := DEPTH-1
+         I := I+1
+      $)
+      WHILE STMT%I='*S' DO I := I+1
+      P := Q
+      UNLESS STMT%I='=' DO
+      $( KEY("IF")
+         IFSTMT()
+         RETURN
+      $)
+   $)
+   IF KIND=1 DO $( ASSIGNMENT(); RETURN $)
+   IF KIND=2 IF KEY("DO") DO $( DOSTMT(); RETURN $)
+   TEST KEY("GOTO") THEN GOTOSTMT()
+   OR TEST KEY("CALL") THEN CALLSTMT()
+   OR TEST KEY("CONTINUE") THEN ENDSTMT()
+   OR TEST KEY("RETURN") THEN $( ENDSTMT(); RETURNCODE() $)
+   OR TEST KEY("READ") THEN TRANSFER(TRUE, 0)
+   OR TEST KEY("WRITE") THEN TRANSFER(FALSE, 0)
+   OR TEST KEY("PRINT") THEN TRANSFER(FALSE, 6)
+   OR TEST KEY("TYPE") THEN TRANSFER(FALSE, 7)
+   OR TEST KEY("ACCEPT") THEN TRANSFER(TRUE, 5)
+   OR TEST KEY("STOP") THEN $( STOPSTMT("$STP"); DEAD := TRUE $)
+   OR TEST KEY("PAUSE") THEN STOPSTMT("$PAU")
+   OR TEST KEY("ASSIGN") THEN ASSIGNSTMT()
+   OR TEST KEY("ENCODE") THEN CODESTMT("$ENS")
+   OR TEST KEY("DECODE") THEN CODESTMT("$DES")
+   OR TEST KEY("OPEN") THEN OPENSTMT("$OPE")
+   OR TEST KEY("CLOSE") THEN OPENSTMT("$CLO")
+   OR TEST KEY("REWIND") THEN UNITSTMT("$REW")
+   OR TEST KEY("BACKSPACE") THEN UNITSTMT("$BSP")
+   OR TEST KEY("ENDFILE") THEN UNITSTMT("$ENF")
+   OR TEST KEY("DEFINEFILE") THEN DEFINESTMT()
+   OR ERR("Unknown statement", 0)
+$)

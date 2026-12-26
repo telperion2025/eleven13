@@ -1,0 +1,1079 @@
+// FORTRB: the second part of FORTRA: expressions, and the passes.
+
+// ------------------------------------------------------------- constants
+
+// Constants of one or two words are kept once. An entry of POOL is: link,
+// number of words, the words, address, pass in which it was written.
+
+AND CONSTANT(N, A, B) = VALOF           // the address in X.CONST
+$( LET Q = POOL
+   UNTIL Q=0 DO
+   $( IF Q!1=N & Q!2=A & Q!3=B BREAK
+      Q := !Q
+   $)
+   IF Q=0 DO
+   $( Q := PERM(6)
+      Q!0, Q!1, Q!2, Q!3, Q!5 := POOL, N, A, B, 0
+      POOL := Q
+   $)
+   IF Q!5~=PASSNO DO
+   $( LET OLD = CUR
+      EVENCONST()
+      SETLOC(X.CONST, LOCV!X.CONST)
+      Q!4, Q!5 := LOCV!X.CONST, PASSNO
+      EMIT(A)
+      IF N=2 DO EMIT(B)
+      SETLOC(OLD, LOCV!OLD)
+   $)
+   RESULTIS Q!4
+$)
+
+AND EVENCONST() BE LOCV!X.CONST := (LOCV!X.CONST+1) & ~1
+
+AND CONSTSPACE(N) = VALOF               // N bytes of store
+$( LET A = 0
+   EVENCONST()
+   A := LOCV!X.CONST
+   LOCV!X.CONST := A+N
+   RESULTIS A
+$)
+
+// Write the characters from STMT%A to STMT%B and a 0. In a text between
+// quotes, two of them count as one.
+
+AND TEXT(A, B, QUOTED) = VALOF
+$( LET OLD, AT = CUR, 0
+   EVENCONST()
+   AT := LOCV!X.CONST
+   SETLOC(X.CONST, AT)
+   FOR I = A TO B DO
+   $( EMITB(STMT%I)
+      IF QUOTED & STMT%I='*'' DO I := I+1
+   $)
+   EMITB(0)
+   SETLOC(OLD, LOCV!OLD)
+   RESULTIS AT
+$)
+
+// ------------------------------------------------------- making the tree
+
+AND INTNODE(N) = MK(N.INT, T.INT, N, 0)
+
+AND ISINT(T, N) = T!0=N.INT & T!2=N
+
+AND NUMERIC(T) = T!1=T.STR -> MK(N.INT, T.INT, STRWORD(T), 0), T
+
+AND STRWORD(T) = VALOF                  // the first two characters
+$( LET A = STMT%(T!3)
+   LET B = T!4<2 -> '*S', STMT%(T!3+1)
+   RESULTIS A | B<<8
+$)
+
+AND CONVERT(T, TYPE) = VALOF            // to a real or a whole number
+$( T := NUMERIC(T)
+   IF (T!1=T.REAL)=(TYPE=T.REAL) RESULTIS T
+   IF T!0=N.INT DO
+   $( LET V = VEC 1
+      FLOATN(T!2, V)
+      RESULTIS MK(N.REAL, T.REAL, V!0, V!1)
+   $)
+   RESULTIS TYPE=T.REAL -> MK(N.FLT, T.REAL, T, 0), MK(N.FIX, T.INT, T, 0)
+$)
+
+// V := N as a real number. This does not need the real arithmetic.
+
+AND FLOATN(N, V) BE
+$( LET SIGN, E = N & #100000, 16
+   IF N<0 DO N := -N
+   TEST N=0
+   THEN V!0, V!1 := 0, 0
+   OR   $( UNTIL N<0 DO $( N := N<<1; E := E-1 $)
+           V!0 := SIGN | (E+128)<<7 | (N>>8 & #177)
+           V!1 := N<<8
+        $)
+$)
+
+// An operation on whole numbers. What is known now is computed, and a
+// constant that is added goes to the outside, where it can become a part
+// of an address.
+
+AND ADDC(T, C) = C=0 -> T, MK(N.ADD, T.INT, T, INTNODE(C))
+
+AND SPLIT(T) = T!0=N.ADD & T!3!0=N.INT -> T!3!2, 0     // that constant
+
+AND REST(T) = SPLIT(T)=0 -> T, T!2
+
+AND INTOP(OP, A, B) = VALOF
+$( LET CA, CB = A!0=N.INT, B!0=N.INT
+   IF CA & CB DO
+      SWITCHON OP INTO
+      $( CASE N.ADD: RESULTIS INTNODE(A!2+B!2)
+         CASE N.SUB: RESULTIS INTNODE(A!2-B!2)
+         CASE N.MUL: RESULTIS INTNODE(A!2*B!2)
+         CASE N.DIV: UNLESS B!2=0 RESULTIS INTNODE(A!2/B!2)
+      $)
+   IF OP=N.SUB & CB DO
+      OP, B := N.ADD, INTNODE(-B!2)
+   IF OP=N.ADD DO
+   $( IF CA DO $( LET T = A; A, B, CB := B, T, TRUE $)
+      IF CB RESULTIS ADDC(REST(A), SPLIT(A)+B!2)
+      IF SPLIT(A)~=0 | SPLIT(B)~=0 DO
+         RESULTIS ADDC(MK(OP, T.INT, REST(A), REST(B)), SPLIT(A)+SPLIT(B))
+   $)
+   IF OP=N.SUB & (SPLIT(A)~=0 | SPLIT(B)~=0) DO
+      RESULTIS ADDC(MK(OP, T.INT, REST(A), REST(B)), SPLIT(A)-SPLIT(B))
+   IF OP=N.MUL DO
+   $( IF CA DO $( LET T = A; A, B, CB := B, T, TRUE $)
+      IF CB DO
+      $( IF B!2=0 RESULTIS B
+         IF B!2=1 RESULTIS A
+         IF SPLIT(A)~=0 DO
+            RESULTIS ADDC(MK(OP, T.INT, REST(A), B), SPLIT(A)*B!2)
+      $)
+   $)
+   RESULTIS MK(OP, T.INT, A, B)
+$)
+
+AND ARITH(OP, A, B) = VALOF
+$( A, B := NUMERIC(A), NUMERIC(B)
+   IF OP=N.POW DO
+   $( IF B!1~=T.REAL & A!1~=T.REAL RESULTIS MK(OP, T.INT, A, B)
+      A := CONVERT(A, T.REAL)
+      RESULTIS MK(OP, T.REAL, A, B)
+   $)
+   IF A!1~=T.REAL & B!1~=T.REAL RESULTIS INTOP(OP, A, B)
+   RESULTIS MK(OP, T.REAL, CONVERT(A, T.REAL), CONVERT(B, T.REAL))
+$)
+
+// ---------------------------------------------------- reading expressions
+
+// The text of a Hollerith constant or of one between quotes. The node has
+// two words more: where the characters are, and how many.
+
+AND STRNODE(A, N, QUOTED) = VALOF
+$( LET T = TEMP(5)
+   T!0, T!1, T!2, T!3, T!4 := N.STR, T.STR, -1, A, N
+   IF QUOTED DO T!2 := -2
+   RESULTIS T
+$)
+
+AND STRADDR(T) = VALOF
+$( LET Q = T!2=-2
+   IF T!2<0 DO T!2 := TEXT(T!3, T!3+T!4-1, Q)
+   RESULTIS T!2
+$)
+
+AND QUOTED() = VALOF                    // P is at the first quote
+$( LET A = P+1
+   P := A
+   $( IF STMT%P=0 DO ERR("Quote missing", 0)
+      IF STMT%P='*'' DO
+      $( UNLESS STMT%(P+1)='*'' BREAK
+         P := P+1
+      $)
+      P := P+1
+   $) REPEAT
+   P := P+1
+   RESULTIS STRNODE(A, P-1-A, TRUE)
+$)
+
+// Is there an operator such as .EQ. at P, where a dot is?
+
+AND DOTOP() = VALOF
+$( LET Q, R = P, 0
+   P := P+1
+   IF LETTER(CH()) DO
+   $( LET C = CH()
+      P := P+1
+      R := LETTER(CH()) & NOT ((C='E' | C='D') & DIGIT(CH()))
+   $)
+   P := Q
+   RESULTIS R
+$)
+
+// A number. The digits go to the library's converter only if it is a real
+// one, and so this version of the compiler needs the real arithmetic.
+
+AND CONSTNODE() = VALOF
+$( LET N, E, DIGITS, REAL, V = 0, 0, 0, FALSE, VEC 1
+   LET BIG = FALSE
+   FNUMBEG()
+   $( LET C = CH()
+      TEST DIGIT(C)
+      THEN $( IF N>3276 | N=3276 & C>'7' DO BIG := TRUE
+              N := N*10 + C - '0'
+              FNUMDIG(C-'0')
+              IF REAL DO E := E-1
+              DIGITS := DIGITS+1
+           $)
+      OR   $( IF C='H' & NOT REAL DO
+              $( LET A = P+1
+                 WHILE A+N-1>SL DO          // spaces at the end are gone
+                 $( SL := SL+1
+                    STMT%SL, STMT%(SL+1) := '*S', 0
+                 $)
+                 P := A+N
+                 RESULTIS STRNODE(A, N, FALSE)
+              $)
+              UNLESS C='.' & NOT REAL BREAK
+              IF DOTOP() BREAK
+              REAL := TRUE
+           $)
+      P := P+1
+   $) REPEAT
+   IF CH()='E' | CH()='D' DO
+   $( LET Q, NEG = P, FALSE
+      P := P+1
+      TEST TRY('-') THEN NEG := TRUE OR TRY('+')
+      TEST DIGIT(CH())
+      THEN $( LET X = NUMBER()
+              E := NEG -> E-X, E+X
+              REAL := TRUE
+           $)
+      OR   P := Q
+   $)
+   IF REAL DO
+   $( IF DIGITS=0 DO ERR("Syntax error", 0)
+      FNUMEND(E, V)
+      RESULTIS MK(N.REAL, T.REAL, V!0, V!1)
+   $)
+   IF BIG & N~=#100000 DO ERR("Integer too large", 0)
+   RESULTIS INTNODE(N)
+$)
+
+AND EXPLIST() = VALOF                   // after the "(", up to the ")"
+$( LET L = 0
+   LET E = @L
+   IF TRY(')') RESULTIS 0
+   $( LET C = CELL(0, EXPR())
+      !E := C
+      E := C
+   $) REPEATWHILE TRY(',')
+   NEED(')')
+   RESULTIS L
+$)
+
+AND PRIMARY() = VALOF
+$( LET C = CH()
+   IF TRY('(') DO
+   $( LET T = EXPR()
+      NEED(')')
+      RESULTIS T
+   $)
+   IF DIGIT(C) RESULTIS CONSTNODE()
+   IF C='*'' RESULTIS QUOTED()
+   IF C='*"' DO
+   $( LET N = 0
+      P := P+1
+      WHILE '0'<=CH()<='7' DO
+      $( N := (N<<3) + CH() - '0'
+         P := P+1
+      $)
+      RESULTIS INTNODE(N)
+   $)
+   IF C='.' DO
+   $( UNLESS DOTOP() RESULTIS CONSTNODE()
+      IF KEY(".TRUE.") RESULTIS MK(N.INT, T.LOG, -1, 0)
+      IF KEY(".FALSE.") RESULTIS MK(N.INT, T.LOG, 0, 0)
+      ERR("Syntax error", 0)
+   $)
+   UNLESS TRYNAME() DO ERR("Syntax error in an expression", 0)
+   $( LET Y = FINDSYM(NAMEV, FALSE)
+      IF ISARRAY(Y) DO
+      $( LET N, L = 0, 0
+         UNLESS TRY('(') RESULTIS MK(N.VAR, TYPEOF(Y), USEVAR(Y), 0)
+         L := EXPLIST()
+         C := L
+         UNTIL C=0 DO
+         $( C!1 := CONVERT(C!1, T.INT)
+            N := N+1
+            C := !C
+         $)
+         UNLESS N=!(Y!Y.DIMS) | N=1 DO
+            ERR("Wrong number of subscripts:", Y+Y.NAME)
+         RESULTIS MK(N.EL, TYPEOF(Y), USEVAR(Y), L)
+      $)
+      IF CH()='(' DO
+      $( P := P+1
+         RESULTIS FUNCTION(Y)
+      $)
+      IF Y!Y.CLASS=C.PROC | Y!Y.CLASS=C.DPROC DO
+         RESULTIS MK(N.FUNC, TYPEOF(Y), Y, 0)
+      RESULTIS MK(N.VAR, TYPEOF(Y), USEVAR(Y), 0)
+   $)
+$)
+
+// A function call, after the "(". Conversions need no call.
+
+AND FUNCTION(Y) = VALOF
+$( LET L = EXPLIST()
+   LET A = Y!Y.NAME
+   IF Y!Y.CLASS=C.DUMMY DO Y!Y.CLASS := C.DPROC
+   IF Y!Y.CLASS=C.NONE & L~=0 IF !L=0 DO
+   $( IF A=#23557 & Y!(Y.NAME+1)=#4540 DO        // FLOAT
+         RESULTIS CONVERT(CONVERT(L!1, T.INT), T.REAL)
+      IF A=#34471 & Y!(Y.NAME+1)=#113000 |       // IFIX
+         A=#35204 & Y!(Y.NAME+1)=0 DO            // INT
+         RESULTIS CONVERT(L!1, T.INT)
+   $)
+   IF Y!Y.CLASS=C.NONE DO
+   $( Y!Y.CLASS := C.PROC
+      IF Y!Y.TYPE=0 DO INTRINSIC(Y)
+   $)
+   UNLESS Y!Y.CLASS=C.PROC | Y!Y.CLASS=C.DPROC | Y!Y.CLASS=C.STFN DO
+      ERR("Not an array or a function:", Y+Y.NAME)
+   RESULTIS MK(N.CALL, TYPEOF(Y), Y, L)
+$)
+
+// The functions of the language keep their type after IMPLICIT.
+
+AND INTRINSIC(Y) BE
+$( LET REALS = "ABS   AINT  AMOD  SIGN  DIM   AMAX1 AMAX0 AMIN1 AMIN0 *
+               *SQRT  SIN   COS   ATAN  ATAN2 EXP   ALOG  ALOG10TANH  *
+               *RAN   SECNDS"
+   LET INTS = "IABS  MOD   ISIGN IDIM  MAX0  MAX1  MIN0  MIN1  "
+   IF AMONG(Y+Y.NAME, REALS) DO Y!Y.TYPE := T.REAL
+   IF AMONG(Y+Y.NAME, INTS) DO Y!Y.TYPE := T.INT
+$)
+
+AND AMONG(N, S) = VALOF
+$( FOR I = 1 TO S%0 BY 6 DO
+   $( LET V = VEC 1
+      V!0, V!1 := 0, 0
+      FOR J = 0 TO 5 DO
+      $( LET C = I+J>S%0 -> '*S', S%(I+J)
+         V!(J/3) := V!(J/3)*40 +
+                    (LETTER(C) -> C-'A'+1, DIGIT(C) -> C-'0'+30, 0)
+      $)
+      IF V!0=N!0 & V!1=N!1 RESULTIS TRUE
+   $)
+   RESULTIS FALSE
+$)
+
+AND POWER() = VALOF
+$( LET A = PRIMARY()
+   IF CH()='**' & STMT%(P+1)='**' DO
+   $( LET B = 0
+      P := P+2
+      B := CH()='-' -> SIGNED(), POWER()
+      RESULTIS ARITH(N.POW, A, B)
+   $)
+   RESULTIS A
+$)
+
+AND SIGNED() = VALOF
+$( NEED('-')
+   RESULTIS NEGATE(POWER())
+$)
+
+AND NEGATE(T) = VALOF
+$( T := NUMERIC(T)
+   IF T!0=N.INT RESULTIS INTNODE(-T!2)
+   IF T!0=N.REAL RESULTIS
+      MK(N.REAL, T.REAL, T!2=0 -> 0, T!2 NEQV #100000, T!3)
+   RESULTIS MK(N.NEG, T!1=T.REAL -> T.REAL, T.INT, T, 0)
+$)
+
+AND TERM() = VALOF
+$( LET A = POWER()
+   $( TEST CH()='**'
+      THEN $( P := P+1; A := ARITH(N.MUL, A, POWER()) $)
+      OR TEST CH()='/'
+         THEN $( P := P+1; A := ARITH(N.DIV, A, POWER()) $)
+         OR BREAK
+   $) REPEAT
+   RESULTIS A
+$)
+
+AND SUM() = VALOF
+$( LET A = 0
+   TEST TRY('-') THEN A := NEGATE(TERM())
+   OR $( TRY('+'); A := TERM() $)
+   $( TEST TRY('+') THEN A := ARITH(N.ADD, A, TERM())
+      OR TEST TRY('-') THEN A := ARITH(N.SUB, A, TERM())
+         OR BREAK
+   $) REPEAT
+   RESULTIS A
+$)
+
+AND RELATION() = VALOF
+$( LET A, OP = SUM(), 0
+   IF CH()='.' DO
+      OP := KEY(".EQ.") -> N.EQ, KEY(".NE.") -> N.NE, KEY(".LT.") -> N.LT,
+            KEY(".GE.") -> N.GE, KEY(".GT.") -> N.GT, KEY(".LE.") -> N.LE, 0
+   UNLESS OP=0 DO
+   $( LET B = SUM()
+      A, B := NUMERIC(A), NUMERIC(B)
+      IF A!1=T.REAL | B!1=T.REAL DO
+         A, B := CONVERT(A, T.REAL), CONVERT(B, T.REAL)
+      RESULTIS MK(OP, T.LOG, A, B)
+   $)
+   RESULTIS A
+$)
+
+AND FACTORL() = VALOF
+$( IF CH()='.' IF KEY(".NOT.") DO
+   $( LET A = LOGICAL(FACTORL())
+      RESULTIS MK(N.NOT, A!1, A, 0)
+   $)
+   RESULTIS RELATION()
+$)
+
+AND LOGICAL(T) = VALOF
+$( T := NUMERIC(T)
+   IF T!1=T.REAL DO ERR("A real number is not a logical value", 0)
+   RESULTIS T
+$)
+
+AND LOGOP(OP, A, B) = VALOF
+$( A, B := LOGICAL(A), LOGICAL(B)
+   RESULTIS MK(OP, A!1=T.LOG & B!1=T.LOG -> T.LOG, T.INT, A, B)
+$)
+
+AND TERML() = VALOF
+$( LET A = FACTORL()
+   WHILE CH()='.' DO
+   $( UNLESS KEY(".AND.") BREAK
+      A := LOGOP(N.AND, A, FACTORL())
+   $)
+   RESULTIS A
+$)
+
+AND EXPR() = VALOF
+$( LET A = TERML()
+   WHILE CH()='.' DO
+      TEST KEY(".OR.") THEN A := LOGOP(N.OR, A, TERML())
+      OR TEST KEY(".XOR.") THEN A := LOGOP(N.XOR, A, TERML())
+         OR TEST KEY(".EQV.") THEN A := LOGOP(N.EQV, A, TERML())
+            OR BREAK
+   RESULTIS A
+$)
+
+AND INTEXPR() = CONVERT(EXPR(), T.INT)
+
+// -------------------------------------------------- operands and addresses
+
+// Can T be the operand of an instruction for words, without any register?
+
+AND SIMPLE(T) = VALOF
+   SWITCHON T!0 INTO
+   $( CASE N.INT: RESULTIS TRUE
+      CASE N.VAR: RESULTIS T!1~=T.BYTE & T!1~=T.REAL
+      CASE N.EL:  RESULTIS T!1~=T.BYTE & T!1~=T.REAL & T!2!Y.CLASS=C.VAR &
+                           INDEX(T)!0=N.INT
+      DEFAULT:    RESULTIS FALSE
+   $)
+
+// The number of elements before T, as a tree
+
+AND INDEX(T) = VALOF
+$( LET D, L, N = T!2!Y.DIMS, T!3, 0
+   LET SUBS, R = VEC 8, 0
+   UNTIL L=0 DO
+   $( N := N+1
+      SUBS!N := INTOP(N.SUB, L!1, INTNODE(1))
+      L := !L
+   $)
+   R := SUBS!N
+   FOR I = N-1 TO 1 BY -1 DO
+      R := INTOP(N.ADD, INTOP(N.MUL, R, D!I), SUBS!I)
+   RESULTIS R
+$)
+
+AND CELLOF(Y) = OPER(#77, E.DISP, Y!Y.SECT, Y!Y.ADDR)
+
+AND CELLADDR(Y) = ATADDR(Y!Y.SECT, Y!Y.ADDR)
+
+// The operand for the variable or element T. Its address may need code,
+// which changes only register R.
+
+AND ACCESS(T, R) = VALOF
+$( LET Y, SIZE = T!2, SIZEOF(T!1)
+   LET DUMMY = Y!Y.CLASS=C.DUMMY
+   IF T!0=N.VAR DO
+   $( UNLESS DUMMY RESULTIS CELLADDR(Y)
+      IF T!1=T.INT RESULTIS CELLOF(Y)
+      OP2(I.MOV, CELLADDR(Y), REG(R))
+      RESULTIS OPER(#10+R, E.NONE, 0, 0)
+   $)
+   $( LET X = INDEX(T)
+      LET C = SPLIT(X)
+      X := REST(X)
+      IF X!0=N.INT DO
+      $( C := X!2*SIZE
+         UNLESS DUMMY RESULTIS ATADDR(Y!Y.SECT, Y!Y.ADDR+C)
+         OP2(I.MOV, CELLADDR(Y), REG(R))
+         RESULTIS C=0 -> OPER(#10+R, E.NONE, 0, 0), OPER(#60+R, E.NUM, 0, C)
+      $)
+      C := C*SIZE
+      GEN(X, R)
+      UNLESS SIZE=1 DO OP1(I.ASL, REG(R))
+      IF SIZE=4 DO OP1(I.ASL, REG(R))
+      UNLESS DUMMY RESULTIS OPER(#60+R, E.ADR, Y!Y.SECT, Y!Y.ADDR+C)
+      OP2(I.ADD, CELLADDR(Y), REG(R))
+      RESULTIS C=0 -> OPER(#10+R, E.NONE, 0, 0), OPER(#60+R, E.NUM, 0, C)
+   $)
+$)
+
+// Can the address of T, or the whole number T, be computed in one register
+// without a call or the stack?
+
+AND EASY(T) = VALOF
+   SWITCHON T!0 INTO
+   $( CASE N.INT: RESULTIS TRUE
+      CASE N.VAR: RESULTIS TRUE
+      CASE N.EL:  RESULTIS EASY(INDEX(T))
+      CASE N.NEG: RESULTIS T!2!1~=T.REAL & EASY(T!2)
+      CASE N.ADD: CASE N.SUB:
+                  RESULTIS T!1=T.INT & EASY(T!2) & SIMPLE(T!3)
+      CASE N.MUL: RESULTIS T!1=T.INT & EASY(T!2) & T!3!0=N.INT
+      DEFAULT:    RESULTIS FALSE
+   $)
+
+// ------------------------------------------------------ code: whole numbers
+
+// Compute the whole number or logical value T in register R. This changes
+// other registers unless T is EASY.
+
+AND GEN(T, R) BE
+$( LET A, B = T!2, T!3
+   SWITCHON T!0 INTO
+   $( CASE N.INT:
+         TEST A=0 THEN OP1(I.CLR, REG(R)) OR OP2(I.MOV, IMM(A), REG(R))
+         ENDCASE
+      CASE N.STR:
+         OP2(I.MOV, IMM(STRWORD(T)), REG(R)); ENDCASE
+      CASE N.VAR: CASE N.EL:
+      $( LET D = ACCESS(T, R)
+         OP2(T!1=T.BYTE -> I.MOVB, I.MOV, D, REG(R))
+         ENDCASE
+      $)
+      CASE N.CALL:
+         GENCALL(A, B)
+         UNLESS R=0 DO OP2(I.MOV, REG(0), REG(R))
+         ENDCASE
+      CASE N.NEG: GEN(A, R); OP1(I.NEG, REG(R)); ENDCASE
+      CASE N.NOT:
+         TEST T!1=T.LOG THEN TRUTH(T, R)
+         OR $( GEN(A, R); OP1(I.COM, REG(R)) $)
+         ENDCASE
+      CASE N.FIX:
+         GENP(A)
+         POPR(0)
+         POPR(1)
+         CALLLIB("$FIX")
+         UNLESS R=0 DO OP2(I.MOV, REG(0), REG(R))
+         ENDCASE
+      CASE N.ADD:
+         IF SIMPLE(A) & NOT SIMPLE(B) DO $( LET C = A; A, B := B, C $)
+         IF ISINT(B, 0) DO $( GEN(A, R); ENDCASE $)
+         OP2(I.ADD, OPERANDS(A, B, R), REG(R))
+         ENDCASE
+      CASE N.SUB:
+         OP2(I.SUB, OPERANDS(A, B, R), REG(R)); ENDCASE
+      CASE N.AND:
+         TEST T!1=T.LOG THEN TRUTH(T, R)
+         OR $( GEN(B, 0)
+               OP1(I.COM, REG(0))
+               PUSHR(0)
+               GEN(A, R)
+               OP2(I.BIC, POPPED(), REG(R))
+            $)
+         ENDCASE
+      CASE N.OR:
+         TEST T!1=T.LOG THEN TRUTH(T, R)
+         OR OP2(I.BIS, OPERANDS(A, B, R), REG(R))
+         ENDCASE
+      CASE N.XOR: CASE N.EQV:                 // (A OR B) - (A AND B)
+         GEN(B, 0)
+         PUSHR(0)
+         GEN(A, 0)
+         POPR(1)
+         OP2(I.MOV, REG(0), REG(2))
+         OP2(I.BIC, REG(1), REG(2))
+         OP2(I.BIC, REG(0), REG(1))
+         OP2(I.BIS, REG(1), REG(2))
+         IF T!0=N.EQV DO OP1(I.COM, REG(2))
+         UNLESS R=2 DO OP2(I.MOV, REG(2), REG(R))
+         ENDCASE
+      CASE N.MUL:
+         TEST B!0=N.INT THEN $( GEN(A, R); TIMES(B!2, R) $)
+         OR LIBOP("$MLI", A, B, R)
+         ENDCASE
+      CASE N.DIV: LIBOP("$DVI", A, B, R); ENDCASE
+      CASE N.POW: LIBOP("$PWI", A, B, R); ENDCASE
+      DEFAULT:    TRUTH(T, R)                 // a relation
+   $)
+$)
+
+// Compute A in register R, and give an operand for B.
+
+AND OPERANDS(A, B, R) = VALOF
+$( UNLESS SIMPLE(B) DO
+   $( GEN(B, 0)
+      PUSHR(0)
+      GEN(A, R)
+      RESULTIS POPPED()
+   $)
+   GEN(A, R)
+   RESULTIS ACCESSW(B)
+$)
+
+AND ACCESSW(T) = T!0=N.INT -> IMM(T!2), ACCESS(T, 0)    // T is SIMPLE
+
+AND LIBOP(S, A, B, R) BE                // with operands in R0 and R1
+$( OP2(I.MOV, OPERANDS(A, B, 0), REG(1))
+   CALLLIB(S)
+   UNLESS R=0 DO OP2(I.MOV, REG(0), REG(R))
+$)
+
+AND TIMES(N, R) BE                      // multiply register R by N
+$( LET BIT, ADDS = #40000, 0
+   IF N<0 DO $( OP1(I.NEG, REG(R)); N := -N $)
+   IF N<0 DO                            // only -32768
+   $( FOR I = 1 TO 15 DO OP1(I.ASL, REG(R))
+      RETURN
+   $)
+   UNTIL (N&BIT)~=0 DO BIT := BIT>>1
+   IF N~=BIT DO PUSHR(R)
+   BIT := BIT>>1
+   UNTIL BIT=0 DO
+   $( OP1(I.ASL, REG(R))
+      IF (N&BIT)~=0 DO OP2(I.ADD, OPER(#16, E.NONE, 0, 0), REG(R))
+      BIT := BIT>>1
+   $)
+   IF (N&(N-1))~=0 DO OP1(I.TST, POPPED())
+$)
+
+AND TRUTH(T, R) BE                      // register R := -1 or 0
+$( LET L, M = NEWLAB(), NEWLAB()
+   COND(T, FALSE, L)
+   OP2(I.MOV, IMM(-1), REG(R))
+   JUMP(B.BR, M)
+   SETLAB(L)
+   OP1(I.CLR, REG(R))
+   SETLAB(M)
+$)
+
+// ------------------------------------------------------- code: conditions
+
+// Compare for the relation or test for the value T. The result is the
+// branch instruction that jumps if T is true.
+
+AND COMPARE(T) = VALOF
+$( LET A, B, OP = T!2, T!3, T!0
+   UNLESS N.EQ<=OP<=N.LE DO
+   $( TEST SIMPLE(T) THEN OP1(I.TST, ACCESSW(T))
+      OR $( GEN(T, 0); OP1(I.TST, REG(0)) $)
+      RESULTIS B.NE
+   $)
+   TEST A!1=T.REAL
+   THEN TEST B!0=N.REAL & B!2=0
+        THEN TESTREAL(A)
+        OR   $( GENP(A); GENP(B); CALLLIB("$CMF") $)
+   OR   TEST ISINT(B, 0)
+        THEN TEST SIMPLE(A) THEN OP1(I.TST, ACCESSW(A))
+             OR $( GEN(A, 0); OP1(I.TST, REG(0)) $)
+        OR   TEST SIMPLE(A) & SIMPLE(B)
+             THEN $( LET S = ACCESSW(A); OP2(I.CMP, S, ACCESSW(B)) $)
+             OR   $( LET S = OPERANDS(A, B, 0); OP2(I.CMP, REG(0), S) $)
+   RESULTIS OP=N.EQ -> B.EQ, OP=N.NE -> B.NE, OP=N.LT -> B.LT,
+            OP=N.GE -> B.GE, OP=N.GT -> B.GT, B.LE
+$)
+
+AND TESTREAL(T) BE                      // the first word is enough
+   TEST T!0=N.VAR | T!0=N.EL
+   THEN OP1(I.TST, ACCESS(T, 0))
+   OR   $( GENP(T)
+           POPR(0)
+           POPR(1)
+           OP1(I.TST, REG(0))
+        $)
+
+// Jump to L if the truth of T is SENSE.
+
+AND COND(T, SENSE, L) BE
+$( IF T!0=N.NOT & T!1=T.LOG DO
+   $( COND(T!2, NOT SENSE, L)
+      RETURN
+   $)
+   IF (T!0=N.AND | T!0=N.OR) & T!1=T.LOG DO
+   $( TEST (T!0=N.OR)=SENSE
+      THEN $( COND(T!2, SENSE, L); COND(T!3, SENSE, L) $)
+      OR   $( LET M = NEWLAB()
+              COND(T!2, NOT SENSE, M)
+              COND(T!3, SENSE, L)
+              SETLAB(M)
+           $)
+      RETURN
+   $)
+   IF T!0=N.INT DO
+   $( IF (T!2~=0)=SENSE DO
+      $( JUMP(B.BR, L)
+         DEAD := FALSE
+      $)
+      RETURN
+   $)
+   $( LET BOP = COMPARE(T)
+      JUMP(SENSE -> BOP, BOP NEQV #400, L)
+   $)
+$)
+
+// ------------------------------------------------------ code: real numbers
+
+AND GENP(T) BE                          // push T
+$( LET A, B = T!2, T!3
+   SWITCHON T!0 INTO
+   $( CASE N.REAL:
+         TEST B=0 THEN OP1(I.CLR, PUSHED()) OR OP2(I.MOV, IMM(B), PUSHED())
+         TEST A=0 THEN OP1(I.CLR, PUSHED()) OR OP2(I.MOV, IMM(A), PUSHED())
+         ENDCASE
+      CASE N.VAR: CASE N.EL:
+      $( LET D = ACCESS(T, 0)
+         OP2(I.MOV, PLUS2(D), PUSHED())
+         OP2(I.MOV, D, PUSHED())
+         ENDCASE
+      $)
+      CASE N.CALL: GENCALL(A, B); PUSH2(); ENDCASE
+      CASE N.FLT:  GEN(A, 0); CALLLIB("$FLT"); PUSH2(); ENDCASE
+      CASE N.NEG:
+      $( LET L = NEWLAB()
+         GENP(A)
+         OP1(I.TST, OPER(#16, E.NONE, 0, 0))
+         JUMP(B.EQ, L)
+         OP2(I.ADD, IMM(#100000), OPER(#16, E.NONE, 0, 0))
+         SETLAB(L)
+         ENDCASE
+      $)
+      CASE N.POW:
+         TEST B!1=T.REAL
+         THEN $( GENP(A); GENP(B); CALLLIB("$PWR") $)
+         OR   TEST ISINT(B, 2)
+              THEN $( GENP(A)
+                      OP2(I.MOV, OPER(#66, E.NUM, 0, 2), PUSHED())
+                      OP2(I.MOV, OPER(#66, E.NUM, 0, 2), PUSHED())
+                      CALLLIB("$MLF")
+                   $)
+              OR   $( GENP(A); GEN(B, 0); CALLLIB("$PWN") $)
+         ENDCASE
+      CASE N.ADD: GENP(A); GENP(B); CALLLIB("$ADF"); ENDCASE
+      CASE N.SUB: GENP(A); GENP(B); CALLLIB("$SBF"); ENDCASE
+      CASE N.MUL: GENP(A); GENP(B); CALLLIB("$MLF"); ENDCASE
+      CASE N.DIV: GENP(A); GENP(B); CALLLIB("$DVF"); ENDCASE
+      DEFAULT:    ERR("Wrong kind of operand", 0)
+   $)
+$)
+
+AND PUSH2() BE
+$( PUSHR(1)
+   PUSHR(0)
+$)
+
+// ------------------------------------------------------------ code: calls
+
+// Compute what must be computed for the argument T. The result is the
+// operand for its address, if that is known now, and otherwise 0 with the
+// address in R0.
+
+AND ARGUMENT(T) = VALOF
+$( LET Y = T!2
+   SWITCHON T!0 INTO
+   $( CASE N.INT:  RESULTIS OPER(#27, E.ADR, X.CONST,
+                                 CONSTANT(T!1=T.LOG -> 2, 1, Y, 0))
+      CASE N.REAL: RESULTIS OPER(#27, E.ADR, X.CONST, CONSTANT(2, Y, T!3))
+      CASE N.LAB:  RESULTIS OPER(#27, E.ADR, X.CODE, !Y)
+      CASE N.STR:  RESULTIS OPER(#27, E.ADR, X.CONST, STRADDR(T))
+      CASE N.FUNC:
+         IF Y!Y.CLASS=C.PROC RESULTIS OPER(#27, E.GLOB, Y+Y.NAME, 0)
+         OP2(I.MOV, CELLADDR(Y), REG(0))
+         RESULTIS 0
+      CASE N.VAR:
+         IF Y!Y.CLASS=C.VAR RESULTIS OPER(#27, E.ADR, Y!Y.SECT, Y!Y.ADDR)
+         OP2(I.MOV, CELLADDR(Y), REG(0))
+         RESULTIS 0
+      CASE N.EL:
+      $( LET D = ACCESS(T, 0)
+         IF D!0=#37 RESULTIS OPER(#27, D!1, D!2, D!3)
+         UNLESS D!0=#10 DO OP2(I.ADD, OPER(#27, D!1, D!2, D!3), REG(0))
+         RESULTIS 0
+      $)
+      DEFAULT:                          // an expression: to a new variable
+      $( LET A = CONSTSPACE(4)
+         STORE(T, ATADDR(X.CONST, A), T!1)
+         RESULTIS OPER(#27, E.ADR, X.CONST, A)
+      $)
+   $)
+$)
+
+// D := T, where D needs no register and has the type TYPE
+
+AND STORE(T, D, TYPE) BE
+   TEST TYPE=T.REAL
+   THEN TEST T!0=N.REAL
+        THEN $( PUTWORD(T!2, D); PUTWORD(T!3, PLUS2(D)) $)
+        OR   $( GENP(T)
+                OP2(I.MOV, POPPED(), D)
+                OP2(I.MOV, POPPED(), PLUS2(D))
+             $)
+   OR   TEST SIMPLE(T) & TYPE~=T.BYTE
+        THEN TEST T!0=N.INT THEN PUTWORD(T!2, D)
+             OR OP2(I.MOV, ACCESSW(T), D)
+        OR   $( GEN(T, 0)
+                OP2(TYPE=T.BYTE -> I.MOVB, I.MOV, REG(0), D)
+             $)
+
+AND PUTWORD(N, D) BE
+   TEST N=0 THEN OP1(I.CLR, D) OR OP2(I.MOV, IMM(N), D)
+
+AND GENCALL(Y, L) BE
+$( LET N, C, BLOCK = 0, L, 0
+   IF Y!Y.CLASS=C.STFN DO $( CALLSTFN(Y, L); RETURN $)
+   UNTIL C=0 DO $( N := N+1; C := !C $)
+   BLOCK := N=0 -> CONSTANT(1, 0, 0), CONSTSPACE(2*N+2)
+   C, N := L, 0
+   UNTIL C=0 DO
+   $( LET D = ARGUMENT(C!1)
+      N := N+1
+      IF D=0 DO OP2(I.MOV, REG(0), ATADDR(X.CONST, BLOCK+2*N))
+      C!1 := D
+      C := !C
+   $)
+   IF N>0 DO
+   $( LET END, OLD = LOCV!X.CONST, CUR
+      SETLOC(X.CONST, BLOCK)
+      EMIT(N)
+      C := L
+      UNTIL C=0 DO
+      $( LET D = C!1
+         TEST D=0 THEN EMIT(0) OR EMITR(D!1, D!2, D!3)
+         C := !C
+      $)
+      SETLOC(OLD, LOCV!OLD)
+      LOCV!X.CONST := END
+   $)
+   OP2(I.MOV, OPER(#27, E.ADR, X.CONST, BLOCK), REG(5))
+   TEST Y!Y.CLASS=C.DPROC
+   THEN $( OP2(I.MOV, CELLADDR(Y), REG(0)); EMIT(#004710) $)
+   OR   $( EMIT(#004737); EMITR(E.GLOB, Y+Y.NAME, 0) $)
+$)
+
+// A statement function: Y.DIMS has its arguments, Y.ADDR its label.
+
+AND CALLSTFN(Y, L) BE
+$( LET D = Y!Y.DIMS
+   UNTIL L=0 | D=0 DO
+   $( LET V = D!1
+      STORE(CONVERT(L!1, TYPEOF(V)), CELLADDR(V), TYPEOF(V))
+      L, D := !L, !D
+   $)
+   UNLESS L=0 & D=0 DO ERR("Wrong number of arguments:", Y+Y.NAME)
+   EMIT(#004737)
+   EMITR(E.ADR, X.CODE, !(Y!Y.VAL))
+$)
+
+// ------------------------------------------------------------ statements
+
+// What kind of statement is at P? 1: with an = outside parentheses. 2: also
+// with a comma after that, and so a DO. 0: another one.
+
+AND SCAN() = VALOF
+$( LET DEPTH, I, EQUAL, C, LAST = 0, P, FALSE, 0, ' '
+   $( C := STMT%I
+      SWITCHON C INTO
+      $( CASE 0:    RESULTIS EQUAL -> 1, 0
+         CASE '(':  DEPTH := DEPTH+1; ENDCASE
+         CASE ')':  DEPTH := DEPTH-1; ENDCASE
+         CASE '=':  IF DEPTH=0 DO EQUAL := TRUE; ENDCASE
+         CASE ',':  IF DEPTH=0 & EQUAL RESULTIS 2
+                    IF DEPTH=0 RESULTIS 0
+                    ENDCASE
+         CASE '*'': I := I+1 REPEATUNTIL STMT%I='*'' | STMT%I=0
+                    IF STMT%I=0 LOOP
+                    ENDCASE
+         CASE '*S': CASE '*T':
+                    I := I+1
+                    LOOP
+         DEFAULT:   IF DIGIT(C) & NOT LETTER(CAPITALCH(LAST)) DO
+                    $( LET N = 0
+                       WHILE DIGIT(STMT%I) DO
+                       $( N := N*10 + STMT%I - '0'
+                          I := I+1
+                       $)
+                       IF CAPITALCH(STMT%I)='H' & DEPTH>0 DO I := I+N+1
+                       IF I>SL DO I := SL+1
+                       LAST := '0'
+                       LOOP
+                    $)
+      $)
+      IF LETTER(CAPITALCH(C)) | NOT DIGIT(C) DO LAST := C
+      I := I+1
+   $) REPEAT
+$)
+
+// The declarations are only read in the first pass.
+
+AND DECLARATION() = VALOF
+$( LET Q, K = P, 0
+   IF SCAN()~=0 RESULTIS FALSE
+   IF KEY("FORMAT") DO
+   $( IF LAB=0 DO ERR("FORMAT without a label", 0)
+      UNLESS CH()='(' DO ERR("Syntax error", 0)
+      !USERLAB(LAB) := TEXT(P, SL, FALSE)
+      USERLAB(LAB)!3 := USERLAB(LAB)!3 | 1
+      RESULTIS TRUE
+   $)
+   K := KEY("DATA") -> D.DATA, KEY("DIMENSION") | KEY("VIRTUAL") -> D.DIM,
+        KEY("COMMON") -> D.COMMON, KEY("EQUIVALENCE") -> D.EQUIV,
+        KEY("EXTERNAL") -> D.EXTERNAL, KEY("IMPLICIT") -> D.IMPLICIT, 0
+   IF K=0 & (KEY("INTEGER") | KEY("REAL") | KEY("LOGICAL") | KEY("BYTE") |
+      KEY("DOUBLEPRECISION") | KEY("COMPLEX")) DO $( K := D.TYPE; P := Q $)
+   IF K=0 RESULTIS FALSE
+   OVARG := K                           // only DATA is read in every pass
+   IF PASSNO=1 | K=D.DATA DO OVERLAY(1, V.DECL)
+   RESULTIS TRUE
+$)
+
+AND STATEMENT() BE
+$( IF LAB~=0 DO
+   $( LET Q, F = P, KEY("FORMAT(")
+      P := Q
+      UNLESS F DO
+      $( LET L = USERLAB(LAB)
+         IF PASSNO=1 & (L!3&1)~=0 DO ERR("Label defined twice", 0)
+         IF PASSNO=1 DO L!3 := L!3 | 1
+         SETLAB(L)
+      $)
+   $)
+   UNLESS DECLARATION() DO
+   $( UNLESS ALLOCED DO OVERLAY(1, V.ALLOC)
+      OVERLAY(2, V.EXEC)
+   $)
+   IF LAB~=0 DO WHILE DON>0 & DOSTACK!((DON-1)*36)=LAB DO
+      OVERLAY(2, V.DOEND)
+$)
+
+AND ENDLINE() = VALOF
+$( LET Q = P
+   LET R = KEY("END") & CH()=0
+   P := Q
+   RESULTIS R
+$)
+
+// ------------------------------------------------------------- the passes
+
+// The parts of the compiler that share one place in store: FORTR1 for the
+// declarations and FORTR2 for the other statements. Each begins with the
+// procedure OVENTRY, which does job N.
+
+AND OVERLAY(K, N) = VALOF
+$( UNLESS K=OVLOADED DO
+   $( UNLESS READBLOCK(CH.PROGRAM, OVBASE, (@OVBLOCK)!(K-1),
+                       (@OVSIZE)!(K-1))>0 DO
+         FATAL("The compiler can not read its second part")
+      OVLOADED := K
+   $)
+   RESULTIS OVENTRY(N)
+$)
+
+AND PASS() BE
+$( LET FIRST = TRUE
+   PASSNO := PASSNO+1
+   LOCV!X.CODE, LOCV!X.CONST, CUR := 0, 0, X.CODE
+   GENN, SITEN, DEAD, DON := 0, 0, FALSE, 0
+   STARTREAD()
+   IF FINAL DO $( OVERLAY(1, V.MODULE); SETLOC(X.CODE, 0) $)
+   WHILE READSTMT() DO
+   $( IF ENDLINE() BREAK
+      ERRP, ERRL := LEVEL(), NEXT
+      TEST FIRST
+      THEN $( FIRST := FALSE
+              UNLESS OVERLAY(1, V.HEADER) DO
+              $( CALLLIB("$INI")
+                 P := 1
+                 STATEMENT()
+              $)
+           $)
+      OR   STATEMENT()
+NEXT:
+   $)
+   ERRP, ERRL := LEVEL(), FINISHED
+   IF LAB~=0 DO SETLAB(USERLAB(LAB))
+   UNLESS DON=0 DO ERR("The last statement of a DO is missing", 0)
+   UNLESS ALLOCED DO OVERLAY(1, V.ALLOC)
+   UNLESS UNITKIND='B' DO OVERLAY(2, V.RETURN)
+   IF PASSNO=1 DO
+   $( LET Y = SYMLIST
+      UNTIL Y=0 DO $( PLACE(Y); Y := Y!Y.NEXT $)
+      OVERLAY(1, V.LABELS)
+   $)
+FINISHED:
+$)
+
+AND UNIT() BE
+$( LET OLDPERM = PERMP
+   SAVEBLK, SAVEPTR, SAVELN := LINEBLK, LINEPTR, LINELN
+   TEMPP := TEMPTOP
+   HASHV, LABS := PERM(HASHSIZE), PERM(16)
+   SYMLIST, SYMLAST, POOL, EXTLIST, EQFIRST, EQLAST := 0, 0, 0, 0, 0, 0
+   ARGLIST, RESULT, DATASIZE, PASSNO := 0, 0, 0, 0
+   FINAL, UNITERR, ALLOCED, UNITKIND := FALSE, FALSE, FALSE, 'P'
+   UNITNAME!0, UNITNAME!1 := #130411, #35214            // .MAIN.
+   FOR I = 0 TO 31 DO IMPL!I := T.REAL
+   FOR I = 'I' TO 'N' DO IMPL!(I-'A'+1) := T.INT
+   FOR I = 0 TO MAXSITES/16 DO LONGV!I := 0
+   $( CHANGED := FALSE
+      PASS()
+      CHECKJUMPS()
+   $) REPEATWHILE CHANGED & NOT UNITERR
+   UNLESS UNITERR DO
+   $( FINAL := TRUE
+      PASS()
+      FLUSH()
+      TB!0 := 6
+      RECORD(TB, 2)
+   $)
+   PERMP := OLDPERM
+$)
+
+AND START() BE
+$( LET V, S = VEC 43, 0
+   UNLESS CSI(0, V, R.FOR, R.OBJ) & V!16~=0 DO STOP(1)
+   IF OPENIN(CH.IN, V+15)<0 DO
+   $( WRITES("?FORTRAN-F-File not found*N")
+      STOP(1)
+   $)
+   IF V!1=0 DO
+   $( FOR I = 0 TO 2 DO V!I := V!(15+I)
+      V!3 := R.OBJ
+   $)
+   IF OPENOUT(CH.OUT, V, 0)<0 DO
+   $( WRITES("?FORTRAN-F-No room for the object file*N")
+      STOP(1)
+   $)
+   S := MAXVEC() - STACKSIZE
+   PERMP := GETVEC(S)
+   TEMPTOP := PERMP+S
+   TEMPP, LEAST := TEMPTOP, S
+   STMT, LINE := PERM(STMTSIZE/2+1), PERM(102)
+   INBUF, OBUF := PERM(256), PERM(256)
+   TB, RB := PERM(TXTMAX/2+2), PERM(RLDMAX/2+2)
+   NAMEV, UNITNAME, LOCV, IMPL, DV := PERM(2), PERM(2), PERM(4), PERM(32), PERM(2)
+   GENV, SITEV, LONGV := PERM(MAXLABS), PERM(2*MAXSITES), PERM(MAXSITES/16+1)
+   DOSTACK := PERM(36*MAXDO)
+   OVLOADED := 0
+   INBLK, INPTR, LINENO, ENDFILE := -1, 512, 0, FALSE
+   OBLK, OPTR, ERRORS := 0, 0, 0
+   READLINE()
+   IF ENDFILE DO WRITES("?FORTRAN-W-The file is empty*N")
+   UNTIL ENDFILE DO UNIT()
+   IF ERRORS>0 DO
+   $( WRITEF("%N errors; there is no object file*N", ERRORS)
+      PURGECH(CH.OUT)
+      STOP(1)
+   $)
+   UNTIL OPTR=0 | OPTR=512 DO $( OBUF%OPTR := 0; OPTR := OPTR+1 $)
+   IF OPTR=512 DO
+      UNLESS WRITEBLOCK(CH.OUT, OBUF, OBLK, 256) DO
+         FATAL("The object file can not be written")
+   CLOSECH(CH.OUT)
+$)

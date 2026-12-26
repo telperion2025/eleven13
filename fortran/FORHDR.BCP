@@ -1,0 +1,123 @@
+// FORHDR: what the parts of the FORTRAN compiler have in common.
+
+MANIFEST $(
+
+// Types. A LOGICAL has two words, of which only the first is used.
+
+T.INT = 1;     T.REAL = 2;    T.LOG = 3;     T.BYTE = 4;    T.INT4 = 5
+T.STR = 6
+
+// Nodes of an expression: operator, type, then
+
+N.INT = 1                       // value
+N.REAL = 2                      // the two words
+N.STR = 3                       // address of the text among the constants
+N.VAR = 4                       // symbol; also a whole array
+N.EL = 5                        // symbol, list of subscripts
+N.CALL = 6                      // symbol, list of arguments
+N.NEG = 7;     N.NOT = 8        // operand
+N.FLT = 9;     N.FIX = 10       // operand to be converted
+N.ADD = 11;    N.SUB = 12;    N.MUL = 13;    N.DIV = 14;    N.POW = 15
+N.EQ = 16;     N.NE = 17;     N.LT = 18;     N.GE = 19      // even and odd
+N.GT = 20;     N.LE = 21                                    // are opposites
+N.AND = 22;    N.OR = 23;     N.XOR = 24;    N.EQV = 25
+N.FUNC = 26                     // symbol: a procedure as an argument
+N.LAB = 27                      // label: its address as an argument
+N.DO = 28                       // in DATA: items, symbol, start, end, step
+
+// A symbol
+
+Y.LINK = 0;    Y.NAME = 1       // two words of RADIX-50
+Y.TYPE = 3                      // 0: as the first letter says
+Y.CLASS = 4
+Y.SECT = 5;    Y.ADDR = 6       // where it is
+Y.DIMS = 7                      // number of dimensions, a tree for each
+Y.ROOT = 8;    Y.OFF = 9        // for EQUIVALENCE
+Y.NEXT = 10                     // of all symbols
+Y.COM = 11                      // next one in the COMMON block
+Y.VAL = 12                      // value, while DATA has it as an index
+Y.SIZE = 13
+
+C.NONE = 0;    C.VAR = 1;     C.DUMMY = 2;   C.PROC = 3;    C.STFN = 4
+C.BLOCK = 5;   C.DPROC = 6
+
+// Sections of the program. More than 3: the symbol of a COMMON block.
+
+X.CODE = 0;    X.CONST = 1;   X.DATA = 2;    X.NONE = 3
+
+// Kinds of operand extension, and of relocation
+
+E.NONE = 0;    E.NUM = 1;     E.ADR = 2;     E.DISP = 3;    E.GLOB = 4
+
+CH.IN = 13;    CH.OUT = 14
+R.FOR = 10218; R.OBJ = 24090
+STMTSIZE = 1400;              STACKSIZE = 500
+MAXLABS = 700;                MAXSITES = 500;               HASHSIZE = 32
+MAXDO = 10;                   TXTMAX = 40;                  RLDMAX = 40
+$)
+
+GLOBAL $(
+STMT:150;     SL:151;        P:152;         LINE:153;      LINEL:154
+INBUF:155;    INBLK:156;     INPTR:157;     LINENO:158;    STMTNO:159
+NEXTLAB:160;  ENDFILE:161;   LAB:162;       NAMEV:163;     HASHV:164
+SYMLIST:165;  SYMLAST:166;   PERMP:167;     TEMPP:168;     TEMPTOP:169
+FINAL:170;    ERRORS:171;    ERRP:172;      ERRL:173;      UNITERR:174
+CUR:175;      LOCV:176;      TB:177;        TN:178;        RB:179
+RN:180;       OBUF:181;      OBLK:182;      OPTR:183;      IMPL:184
+LABS:185;     GENV:186;      GENN:187;      SITEV:188;     SITEN:189
+DEAD:190;     SPECS:191;     UNITNAME:192;  UNITKIND:193;  RESULT:194
+ARGLIST:195;  POOL:196;      PASSNO:197;    DOSTACK:198;   DON:199
+LEAST:200;    BLANKCOM:201;  EXTLIST:202;   OPV:203;       ZERO:204
+SAVEBLK:205;  SAVEPTR:206;   SAVELN:207;    TBSTART:208;   OUTLEN:209
+STARTED:210;  LONGV:211;     LINEPOS:212;   CHANGED:213;   DATASIZE:214
+MARKP:215;    SRCOPEN:216;   TOTALERR:217;  ALLOCED:218;   EQFIRST:219
+EQLAST:220;   LINEBLK:221;   LINEPTR:222;   LINELN:223;    DV:224
+DREP:225;     DNODE:226;     DPOS:227
+$)
+
+MANIFEST $(
+I.MOV = #010000;   I.MOVB = #110000;  I.CMP = #020000;   I.ADD = #060000
+I.SUB = #160000;   I.BIS = #050000;   I.BIC = #040000;   I.CLR = #005000
+I.COM = #005100;   I.INC = #005200;   I.DEC = #005300;   I.NEG = #005400
+I.TST = #005700;   I.ASL = #006300;   I.CLRB = #105000;  I.JMP = #000100
+B.NE = #001000;    B.EQ = #001400;    B.GE = #002000;    B.LT = #002400
+B.GT = #003000;    B.LE = #003400;    B.BR = #000400
+$)
+
+// The overlays. The numbers in OVBASE to OVSIZE come from build.py.
+
+GLOBAL $(
+OVENTRY:230;   OVBASE:231;   OVBLOCK:232;   OVSIZE:234;    OVLOADED:236;  OVARG:237
+$)
+
+MANIFEST $(
+V.HEADER = 1;  V.DECL = 2;   V.ALLOC = 3;   V.LABELS = 4;  V.MODULE = 5
+V.EXEC = 1;    V.RETURN = 2; V.DOEND = 3
+D.DATA = 1;    D.DIM = 2;    D.COMMON = 3;  D.EQUIV = 4
+D.EXTERNAL = 5; D.IMPLICIT = 6; D.TYPE = 7      // kinds of declaration
+CH.PROGRAM = 15                 // RT-11 has the compiler open there
+$)
+
+// The library's converter from digits to real numbers
+
+GLOBAL $( FIX:113; FNUMBEG:116; FNUMDIG:117; FNUMEND:118 $)
+
+// Procedures of FORTRA that the overlays use
+
+GLOBAL $(
+PERM:240;      TEMP:241;      MK:242;        CELL:243;      ERR:244
+CH:245;        TRY:246;       NEED:247;      ENDSTMT:248;   KEY:249
+LETTER:250;    DIGIT:251;     TRYNAME:252;   NEEDNAME:253;  NUMBER:254
+FINDSYM:255;   SYM:256;       TYPEOF:257;    SIZEOF:258;    ISARRAY:259
+SPACEOF:260;   USEVAR:261;    RECORD:262;    SECTNAME:263;  SETLOC:264
+EMIT:265;      EMITB:266;     EMITR:267;     EXTERN:268;    OPER:269
+REG:270;       IMM:271;       PUSHED:272;    POPPED:273;    PLUS2:274
+OP2:275;       OP1:276;       CALLLIB:277;   NEWLAB:278;    SETLAB:279
+USERLAB:280;   LABREF:281;    JUMP:282;      CONSTSPACE:283;INTNODE:284
+ISINT:285;     NUMERIC:286;   CONVERT:287;   INTOP:288;     STRNODE:289
+QUOTED:290;    EXPLIST:291;   PRIMARY:292;   NEGATE:293;    LOGICAL:294
+EXPR:295;      INTEXPR:296;   SIMPLE:297;    INDEX:298;     CELLADDR:299
+ACCESS:300;    EASY:301;      GEN:302;       ACCESSW:303;   COMPARE:304
+TESTREAL:305;  COND:306;      GENP:307;      ARGUMENT:308;  STORE:309
+GENCALL:310;   SCAN:311;      POPR:312;      PUSHR:313
+$)
