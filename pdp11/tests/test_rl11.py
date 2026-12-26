@@ -23,6 +23,7 @@ from pdp11.devices.rl11 import (
     RLCS_CRC,
     RLCS_DONE,
     RLCS_DRDY,
+    RLCS_HNF,
     RLCS_IE,
     RLDA,
     RLDA_GS,
@@ -177,3 +178,18 @@ def test_used_rl_pack_keeps_its_last_track(tmp_path):
     pack.write_sector(pack.sector_count - 40, b"\x55" * 256)
     pack.flush()
     assert open_rl(path).read_sector(pack.sector_count - 40) == b"\x55" * 256
+
+
+def test_registers_written_during_a_transfer(tmp_path):
+    """Another drive, without a pack, is selected, and then an address past the end."""
+    dev, board, _clock = make(tmp_path)
+    for register, value in ((RLCS, 0o400 | RLCS_DONE), (RLDA, 0o177600)):
+        for function in (FNC_WRITE, FNC_READ):
+            dev.write_word(RLCS, RLCS_DONE)
+            dev.write_word(RLDA, 0)
+            dev.write_word(RLMP, (0o200000 - 200) & 0o177777)      # two sectors
+            _go(dev, function)
+            board.service_dma()
+            dev.write_word(register, value)
+            assert run_dma(board, dev) == (199 if register == RLCS else 127)
+            assert bool(dev.read_word(RLCS) & RLCS_HNF) == (register == RLDA)
