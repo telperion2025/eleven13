@@ -15,9 +15,38 @@
 GET "LIBHDR"
 GET "FORHDR"
 
+// ----------------------------------------------------------- small library
+
+// The compiler is made without the part of the library that is in BCPL.
+// This is what it needs from there.
+
+LET WRITES(S) BE FOR I = 1 TO S%0 DO WRCH(S%I)
+
+AND NEWLINE() BE WRCH('*N')
+
+AND WRITEN(N) BE
+$( IF N>9 DO WRITEN(N/10)
+   WRCH(N REM 10 + '0')
+$)
+
+AND WRITEF(F, A, B) BE                  // %S is a string, %N a number
+$( LET T, P = @A, 1
+   WHILE P<=F%0 DO
+   $( TEST F%P='%'
+      THEN $( P := P+1
+              TEST F%P='S' THEN WRITES(!T) OR WRITEN(!T)
+              T := T+1
+           $)
+      OR   WRCH(F%P)
+      P := P+1
+   $)
+$)
+
+AND CAPITALCH(C) = 'a'<=C<='z' -> C-32, C
+
 // ------------------------------------------------------------------ store
 
-LET PERM(N) = VALOF                     // N words that stay
+AND PERM(N) = VALOF                     // N words that stay
 $( LET V = PERMP
    PERMP := PERMP+N
    CHECKROOM()
@@ -142,22 +171,29 @@ $) REPEAT
 // STMT%1 to STMT%SL, and a 0 follows.
 
 AND READSTMT() = VALOF
-$( LET QUOTE = FALSE
+$( LET QUOTE, ROOM = FALSE, 0
    IF ENDFILE RESULTIS FALSE
+   TEMPP := TEMPTOP                     // the text goes to the free store
+   STMT := PERMP
+   ROOM := 2*(TEMPP-STMT) - 80          // spaces may follow: see CONSTNODE
+   IF ROOM>STMTSIZE DO ROOM := STMTSIZE
    LAB, SL, STMTNO := NEXTLAB, 0, LINENO
    IF LAB<0 DO LAB := 0
    $( FOR I = 1 TO LINEL DO
       $( LET C = LINE%I
          IF C='*'' DO QUOTE := NOT QUOTE
          IF C='!' & NOT QUOTE BREAK
-         IF SL>=STMTSIZE-2 DO FATAL("Statement too long")
+         IF SL>=ROOM DO FATAL("Statement too long")
          SL := SL+1
          STMT%SL := C
       $)
       READLINE()
    $) REPEATWHILE NEXTLAB=-1 & NOT ENDFILE
    STMT%(SL+1), P := 0, 1
-   TEMPP := TEMPTOP
+   $( LET FROM, N = STMT, SL/2+40
+      STMT := TEMP(N)                   // and then to the end of it
+      FOR I = N-1 TO 0 BY -1 DO STMT!I := FROM!I
+   $)
    RESULTIS TRUE
 $)
 
@@ -465,15 +501,37 @@ AND PUSHR(R) BE OP2(I.MOV, REG(R), PUSHED())
 // of the program its number, the next one, and if it belongs to a FORMAT.
 
 AND NEWLAB() = VALOF                    // for the compiler's own use
-$( LET L = 0
-   IF GENN>=MAXLABS DO FATAL("Too many jumps in the program unit")
-   IF PASSNO=1 DO GENV!GENN := -1
-   L := GENV+GENN
+$( LET V, L = GENV + GENN/LABCHUNK, 0
+   IF GENN>=LABCHUNK*LABCHUNKS DO FATAL("Too many jumps in the program unit")
+   IF !V=0 DO
+   $( !V := PERM(LABCHUNK)
+      FOR I = 0 TO LABCHUNK-1 DO !V!I := -1
+   $)
+   L := !V + GENN REM LABCHUNK
    GENN := GENN+1
    RESULTIS L
 $)
 
-AND SETLAB(L) BE $( !L := LOCV!X.CODE; DEAD := FALSE $)
+// The value of a label is its address, plus 1 if it was set in a pass with an
+// odd number. The jumps that are waiting for it are checked when it is set.
+
+AND LABADDR(L) = !L & ~1
+
+AND SETLAB(L) BE
+$( LET I = 0
+   !L := LOCV!X.CODE | PASSNO&1
+   WHILE I<WAITN DO
+   $( LET W = WAITV+3*I
+      TEST W!0=L
+      THEN $( LET V = WAITV+3*WAITN
+              IF LABADDR(L)-W!1>256 DO LENGTHEN(W!2)
+              WAITN := WAITN-1
+              FOR J = 0 TO 2 DO W!J := V!(J-3)
+           $)
+      OR   I := I+1
+   $)
+   DEAD := FALSE
+$)
 
 AND USERLAB(N) = VALOF
 $( LET H = LABS + (N & 15)
@@ -495,33 +553,35 @@ $( LET L = USERLAB(NUMBER())
 $)
 
 // A jump if the condition is true. All are first taken to be short ones.
-// LONGV has a bit for each jump that turns out to be too long.
+// LONGV has a bit for each jump that turns out to be too long; then there is
+// another pass. A jump forwards waits in WAITV until its label comes: label,
+// address, number of the jump. If there is no room for it, it becomes long.
 
 AND JUMP(BOP, L) BE
-$( LET LONG, HERE = FALSE, LOCV!X.CODE
+$( LET HERE, N = LOCV!X.CODE, WAITN*3
    IF DEAD RETURN
    IF SITEN>=MAXSITES DO FATAL("Too many jumps in the program unit")
-   LONG := (LONGV!(SITEN>>4) & 1<<(SITEN&15)) ~= 0
-   SITEV!(2*SITEN), SITEV!(2*SITEN+1) := HERE, L
-   SITEN := SITEN+1
-   TEST LONG
+   TEST (LONGV!(SITEN>>4) & 1<<(SITEN&15)) ~= 0
    THEN $( UNLESS BOP=B.BR DO EMIT((BOP NEQV #400) | 2)
            EMIT(#000137)
-           EMITR(E.ADR, X.CODE, !L)
+           EMITR(E.ADR, X.CODE, LABADDR(L))
         $)
-   OR   EMIT(BOP | ((!L-HERE-2)>>1 & #377))
+   OR   $( EMIT(BOP | ((LABADDR(L)-HERE-2)>>1 & #377))
+           TEST !L~=-1 & ((!L NEQV PASSNO)&1)=0
+           THEN IF HERE-LABADDR(L)>254 DO LENGTHEN(SITEN)
+           OR   TEST WAITN=MAXWAIT
+                THEN LENGTHEN(SITEN)
+                OR   $( WAITV!N, WAITV!(N+1), WAITV!(N+2) := L, HERE, SITEN
+                        WAITN := WAITN+1
+                     $)
+        $)
+   SITEN := SITEN+1
    IF BOP=B.BR DO DEAD := TRUE
 $)
 
-AND CHECKJUMPS() BE                     // after a first pass
-   FOR I = 0 TO SITEN-1 DO
-   $( LET L = SITEV!(2*I+1)
-      LET D = !L - SITEV!(2*I) - 2
-      UNLESS -256<=D<=254 | (LONGV!(I>>4) & 1<<(I&15)) ~= 0 DO
-      $( LONGV!(I>>4) := LONGV!(I>>4) | 1<<(I&15)
-         CHANGED := TRUE
-      $)
-   $)
-// FORTRB: the second part of the FORTRAN compiler, for expressions.
+AND LENGTHEN(N) BE
+$( LONGV!(N>>4) := LONGV!(N>>4) | 1<<(N&15)
+   CHANGED := TRUE
+$)
 
 GET "FORTRB"

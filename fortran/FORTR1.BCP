@@ -9,7 +9,9 @@ $( SWITCHON N INTO
       CASE V.DECL:   DECLARE(); ENDCASE
       CASE V.ALLOC:  ALLOCATE(); ENDCASE
       CASE V.LABELS: CHECKLABELS(); ENDCASE
-      CASE V.MODULE: MODULEHEAD()
+      CASE V.MODULE: MODULEHEAD(); ENDCASE
+      CASE V.START:  SETUP(); ENDCASE
+      CASE V.CLOSE:  ENDWORK()
    $)
    RESULTIS 0
 $)
@@ -310,10 +312,10 @@ $( LET NEG, T = TRY('-'), 0
    RESULTIS NEG -> NEGATE(T), T
 $)
 
-AND NEXTVALUE() BE                      // to DNODE
+AND NEXTVALUE() BE                      // to DNODE; DREP is -1 before the first
 $( DPOS := 0
    IF DREP>0 DO $( DREP := DREP-1; RETURN $)
-   UNLESS DREP=0 DO UNLESS TRY(',') DO ERR("Not enough values in DATA", 0)
+   IF DREP=0 DO UNLESS TRY(',') DO ERR("Not enough values in DATA", 0)
    DREP, DNODE := 0, DATAVALUE()
    IF TRY('**') DO
    $( DREP := DNODE!2 - 1
@@ -387,10 +389,19 @@ $( LET T = DNODE
       EMIT(T!3)
       RETURN
    $)
-   $( LET N = T!0=N.REAL -> FIX(T+2), T!2
+   $( LET N = T!0=N.REAL -> WHOLE(T!2, T!3), T!2
       TEST SIZE=1 THEN EMITB(N) OR EMIT(N)
       IF SIZE=4 DO EMIT(0)
    $)
+$)
+
+AND WHOLE(HI, LO) = VALOF               // a real number without its fraction
+$( LET E, N = (HI>>7&255)-128, 0
+   IF E<=0 RESULTIS 0
+   IF E>15 DO ERR("Integer too large", 0)
+   N := (#200 | HI&127)<<8 | LO>>8
+   N := N >> (16-E)
+   RESULTIS HI<0 -> -N, N
 $)
 
 AND DATASTMT() BE
@@ -407,7 +418,7 @@ $( LET L = 0
            UNLESS DREP=0 DO ERR("Too many values in DATA", 0)
            SETLOC(X.CODE, LOCV!X.CODE)
         $)
-   OR   $( DREP := 0
+   OR   $( DREP := -1
            NEXTVALUE()
         $) REPEATWHILE TRY(',')
    NEED('/')
@@ -484,4 +495,50 @@ $( LET L = LABS!I
       $)
       L := L!2
    $)
+$)
+
+// ------------------------------------------------ start and end of the work
+
+AND SETUP() BE
+$( LET V, S = VEC 43, 0
+   UNLESS CSI(0, V, R.FOR, R.OBJ) & V!16~=0 DO STOP(1)
+   IF OPENIN(CH.IN, V+15)<0 DO
+   $( WRITES("?FORTRAN-F-File not found*N")
+      STOP(1)
+   $)
+   IF V!1=0 DO
+   $( FOR I = 0 TO 2 DO V!I := V!(15+I)
+      V!3 := R.OBJ
+   $)
+   IF OPENOUT(CH.OUT, V, 0)<0 DO
+   $( WRITES("?FORTRAN-F-No room for the object file*N")
+      STOP(1)
+   $)
+   PERMP := (HEAPTOP+1)>>1             // all of the free store, but the stack
+   S := @S - PERMP - STACKSIZE
+   TEMPTOP := PERMP+S
+   STACKLIM := TEMPTOP<<1
+   TEMPP, LEAST := TEMPTOP, S
+   LINE, NUMV := PERM(102), PERM(8)
+   INBUF, OBUF := PERM(256), PERM(256)
+   TB, RB := PERM(TXTMAX/2+2), PERM(RLDMAX/2+2)
+   NAMEV, UNITNAME, LOCV, IMPL, DV := PERM(2), PERM(2), PERM(4), PERM(32), PERM(2)
+   WAITV, LONGV := PERM(3*MAXWAIT), PERM(MAXSITES/16+1)
+   INBLK, INPTR, LINENO, ENDFILE := -1, 512, 0, FALSE
+   OBLK, OPTR, ERRORS := 0, 0, 0
+   READLINE()
+   IF ENDFILE DO WRITES("?FORTRAN-W-The file is empty*N")
+$)
+
+AND ENDWORK() BE
+$( IF ERRORS>0 DO
+   $( WRITEF("%N errors; there is no object file*N", ERRORS)
+      PURGECH(CH.OUT)
+      STOP(1)
+   $)
+   UNTIL OPTR=0 | OPTR=512 DO $( OBUF%OPTR := 0; OPTR := OPTR+1 $)
+   IF OPTR=512 DO
+      UNLESS WRITEBLOCK(CH.OUT, OBUF, OBLK, 256) DO
+         FATAL("The object file can not be written")
+   CLOSECH(CH.OUT)
 $)

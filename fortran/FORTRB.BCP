@@ -191,18 +191,75 @@ $( LET Q, R = P, 0
    RESULTIS R
 $)
 
-// A number. The digits go to the library's converter only if it is a real
-// one, and so this version of the compiler needs the real arithmetic.
+// Real constants. The digits are collected in NUMV, 8 words with 11 bits each,
+// which is multiplied by 2**NUMX.
+
+AND TIMES10(D) BE                       // NUMV := NUMV*10 + D
+$( FOR I = 7 TO 0 BY -1 DO
+   $( D := D + NUMV!I*10
+      NUMV!I := D & 2047
+      D := D>>11
+   $)
+   IF D~=0 DO
+   $( FOR I = 7 TO 1 BY -1 DO NUMV!I := NUMV!(I-1)
+      !NUMV := D
+      NUMX := NUMX+11
+   $)
+$)
+
+AND OVER10() BE                         // NUMV := NUMV/10
+$( LET D = 0
+   FOR I = 0 TO 7 DO
+   $( D := D*2048 + NUMV!I
+      NUMV!I := D/10
+      D := D REM 10
+   $)
+   IF !NUMV=0 DO SHIFTUP()
+$)
+
+AND SHIFTUP() BE
+$( FOR I = 0 TO 6 DO NUMV!I := NUMV!(I+1)
+   NUMV!7 := 0
+   NUMX := NUMX-11
+$)
+
+// The number NUMV * 10**E as a node for the tree
+
+AND REALNODE(E) = VALOF
+$( LET HI, LO, N = 0, 0, 0
+   FOR I = 0 TO 7 DO N := N | NUMV!I
+   IF N=0 RESULTIS MK(N.REAL, T.REAL, 0, 0)
+   WHILE !NUMV=0 DO SHIFTUP()
+   WHILE E>0 & NUMX<200 DO $( TIMES10(0); E := E-1 $)
+   WHILE E<0 & NUMX>-300 DO $( OVER10(); E := E+1 $)
+   WHILE !NUMV<1024 DO
+   $( FOR I = 0 TO 6 DO NUMV!I := (NUMV!I*2 + (NUMV!(I+1)>>10)) & 2047
+      NUMV!7 := NUMV!7*2 & 2047
+      NUMX := NUMX-1
+   $)
+   LO := (!NUMV&7)<<13 | NUMV!1<<2 | NUMV!2>>9
+   HI := NUMX+88+128
+   IF HI>255 DO ERR("Real number too large", 0)
+   IF HI<1 RESULTIS MK(N.REAL, T.REAL, 0, 0)
+   HI := HI<<7 | (!NUMV>>3 & 127)
+   IF (NUMV!2 & 256)~=0 DO              // round
+   $( LO := LO+1
+      IF LO=0 DO HI := HI+1
+   $)
+   RESULTIS MK(N.REAL, T.REAL, HI, LO)
+$)
+
+// A number
 
 AND CONSTNODE() = VALOF
-$( LET N, E, DIGITS, REAL, V = 0, 0, 0, FALSE, VEC 1
-   LET BIG = FALSE
-   FNUMBEG()
+$( LET N, E, DIGITS, REAL, BIG = 0, 0, 0, FALSE, FALSE
+   FOR I = 0 TO 7 DO NUMV!I := 0
+   NUMX := 0
    $( LET C = CH()
       TEST DIGIT(C)
       THEN $( IF N>3276 | N=3276 & C>'7' DO BIG := TRUE
               N := N*10 + C - '0'
-              FNUMDIG(C-'0')
+              TEST NUMX=0 THEN TIMES10(C-'0') OR E := E+1
               IF REAL DO E := E-1
               DIGITS := DIGITS+1
            $)
@@ -234,8 +291,7 @@ $( LET N, E, DIGITS, REAL, V = 0, 0, 0, FALSE, VEC 1
    $)
    IF REAL DO
    $( IF DIGITS=0 DO ERR("Syntax error", 0)
-      FNUMEND(E, V)
-      RESULTIS MK(N.REAL, T.REAL, V!0, V!1)
+      RESULTIS REALNODE(E)
    $)
    IF BIG & N~=#100000 DO ERR("Integer too large", 0)
    RESULTIS INTNODE(N)
@@ -781,7 +837,7 @@ $( LET Y = T!2
    $( CASE N.INT:  RESULTIS OPER(#27, E.ADR, X.CONST,
                                  CONSTANT(T!1=T.LOG -> 2, 1, Y, 0))
       CASE N.REAL: RESULTIS OPER(#27, E.ADR, X.CONST, CONSTANT(2, Y, T!3))
-      CASE N.LAB:  RESULTIS OPER(#27, E.ADR, X.CODE, !Y)
+      CASE N.LAB:  RESULTIS OPER(#27, E.ADR, X.CODE, LABADDR(Y))
       CASE N.STR:  RESULTIS OPER(#27, E.ADR, X.CONST, STRADDR(T))
       CASE N.FUNC:
          IF Y!Y.CLASS=C.PROC RESULTIS OPER(#27, E.GLOB, Y+Y.NAME, 0)
@@ -868,7 +924,7 @@ $( LET D = Y!Y.DIMS
    $)
    UNLESS L=0 & D=0 DO ERR("Wrong number of arguments:", Y+Y.NAME)
    EMIT(#004737)
-   EMITR(E.ADR, X.CODE, !(Y!Y.VAL))
+   EMITR(E.ADR, X.CODE, LABADDR(Y!Y.VAL))
 $)
 
 // ------------------------------------------------------------ statements
@@ -948,7 +1004,7 @@ $( IF LAB~=0 DO
    $( UNLESS ALLOCED DO OVERLAY(1, V.ALLOC)
       OVERLAY(2, V.EXEC)
    $)
-   IF LAB~=0 DO WHILE DON>0 & DOSTACK!((DON-1)*36)=LAB DO
+   IF LAB~=0 DO WHILE DON>0 & DOSTACK!((DON-1)*8)=LAB DO
       OVERLAY(2, V.DOEND)
 $)
 
@@ -978,10 +1034,11 @@ $)
 AND PASS() BE
 $( LET FIRST = TRUE
    PASSNO := PASSNO+1
+   IF FINAL DO OVERLAY(1, V.MODULE)     // it needs the sizes
    LOCV!X.CODE, LOCV!X.CONST, CUR := 0, 0, X.CODE
-   GENN, SITEN, DEAD, DON := 0, 0, FALSE, 0
+   GENN, SITEN, WAITN, DEAD, DON := 0, 0, 0, FALSE, 0
    STARTREAD()
-   IF FINAL DO $( OVERLAY(1, V.MODULE); SETLOC(X.CODE, 0) $)
+   IF FINAL DO SETLOC(X.CODE, 0)
    WHILE READSTMT() DO
    $( IF ENDLINE() BREAK
       ERRP, ERRL := LEVEL(), NEXT
@@ -1014,6 +1071,7 @@ $( LET OLDPERM = PERMP
    SAVEBLK, SAVEPTR, SAVELN := LINEBLK, LINEPTR, LINELN
    TEMPP := TEMPTOP
    HASHV, LABS := PERM(HASHSIZE), PERM(16)
+   GENV, DOSTACK := PERM(LABCHUNKS), PERM(8*MAXDO)
    SYMLIST, SYMLAST, POOL, EXTLIST, EQFIRST, EQLAST := 0, 0, 0, 0, 0, 0
    ARGLIST, RESULT, DATASIZE, PASSNO := 0, 0, 0, 0
    FINAL, UNITERR, ALLOCED, UNITKIND := FALSE, FALSE, FALSE, 'P'
@@ -1023,7 +1081,6 @@ $( LET OLDPERM = PERMP
    FOR I = 0 TO MAXSITES/16 DO LONGV!I := 0
    $( CHANGED := FALSE
       PASS()
-      CHECKJUMPS()
    $) REPEATWHILE CHANGED & NOT UNITERR
    UNLESS UNITERR DO
    $( FINAL := TRUE
@@ -1036,44 +1093,8 @@ $( LET OLDPERM = PERMP
 $)
 
 AND START() BE
-$( LET V, S = VEC 43, 0
-   UNLESS CSI(0, V, R.FOR, R.OBJ) & V!16~=0 DO STOP(1)
-   IF OPENIN(CH.IN, V+15)<0 DO
-   $( WRITES("?FORTRAN-F-File not found*N")
-      STOP(1)
-   $)
-   IF V!1=0 DO
-   $( FOR I = 0 TO 2 DO V!I := V!(15+I)
-      V!3 := R.OBJ
-   $)
-   IF OPENOUT(CH.OUT, V, 0)<0 DO
-   $( WRITES("?FORTRAN-F-No room for the object file*N")
-      STOP(1)
-   $)
-   S := MAXVEC() - STACKSIZE
-   PERMP := GETVEC(S)
-   TEMPTOP := PERMP+S
-   TEMPP, LEAST := TEMPTOP, S
-   STMT, LINE := PERM(STMTSIZE/2+1), PERM(102)
-   INBUF, OBUF := PERM(256), PERM(256)
-   TB, RB := PERM(TXTMAX/2+2), PERM(RLDMAX/2+2)
-   NAMEV, UNITNAME, LOCV, IMPL, DV := PERM(2), PERM(2), PERM(4), PERM(32), PERM(2)
-   GENV, SITEV, LONGV := PERM(MAXLABS), PERM(2*MAXSITES), PERM(MAXSITES/16+1)
-   DOSTACK := PERM(36*MAXDO)
-   OVLOADED := 0
-   INBLK, INPTR, LINENO, ENDFILE := -1, 512, 0, FALSE
-   OBLK, OPTR, ERRORS := 0, 0, 0
-   READLINE()
-   IF ENDFILE DO WRITES("?FORTRAN-W-The file is empty*N")
+$( OVLOADED := 0
+   OVERLAY(1, V.START)
    UNTIL ENDFILE DO UNIT()
-   IF ERRORS>0 DO
-   $( WRITEF("%N errors; there is no object file*N", ERRORS)
-      PURGECH(CH.OUT)
-      STOP(1)
-   $)
-   UNTIL OPTR=0 | OPTR=512 DO $( OBUF%OPTR := 0; OPTR := OPTR+1 $)
-   IF OPTR=512 DO
-      UNLESS WRITEBLOCK(CH.OUT, OBUF, OBLK, 256) DO
-         FATAL("The object file can not be written")
-   CLOSECH(CH.OUT)
+   OVERLAY(1, V.CLOSE)
 $)

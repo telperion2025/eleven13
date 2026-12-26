@@ -224,7 +224,7 @@ $( IF DIGIT(CH()) DO
            TABLE.ADDR := CONSTSPACE(2*N)
            OP1(I.JMP, OPER(#70, E.ADR, X.CONST, TABLE.ADDR-2))
            SETLOC(X.CONST, TABLE.ADDR)
-           UNTIL L=0 DO $( EMITR(E.ADR, X.CODE, !(L!1)); L := !L $)
+           UNTIL L=0 DO $( EMITR(E.ADR, X.CODE, LABADDR(L!1)); L := !L $)
            SETLOC(X.CODE, LOCV!X.CODE)
            SETLAB(OUT)
         $)
@@ -240,7 +240,7 @@ $( LET L, T = LABREF(), 0
    T := PRIMARY()
    ENDSTMT()
    UNLESS SIMPLE(T) DO ERR("Wrong variable", 0)
-   OP2(I.MOV, OPER(#27, E.ADR, X.CODE, !L), ACCESSW(T))
+   OP2(I.MOV, OPER(#27, E.ADR, X.CODE, LABADDR(L)), ACCESSW(T))
 $)
 
 // DO loops. An entry of DOSTACK: number of the last label, label of the
@@ -254,7 +254,7 @@ $( Y!Y.CLASS, Y!Y.TYPE, Y!Y.DIMS := C.VAR, T.INT, 0
 $)
 
 AND DOBEGIN(LASTLAB) BE                 // P is at the variable
-$( LET D, Y = DOSTACK+DON*36, SYM()
+$( LET D, Y = DOSTACK+DON*8, SYM()
    LET FIRST, LIMIT, STEP, V = 0, 0, 0, 0
    IF DON=MAXDO DO ERR("Too many DO loops in one another", 0)
    V := MK(N.VAR, TYPEOF(Y), USEVAR(Y), 0)
@@ -266,9 +266,10 @@ $( LET D, Y = DOSTACK+DON*36, SYM()
    LIMIT := INTEXPR()
    STEP := TRY(',') -> INTEXPR(), INTNODE(1)
    ASSIGN(V, FIRST)
+   IF D!7=0 DO D!7 := PERM(28)          // two hidden variables
    D!0, D!1, D!2, D!3, D!4 := LASTLAB, NEWLAB(), Y, 0, 0
-   TEST LIMIT!0=N.INT THEN D!5 := LIMIT!2 OR D!3 := HIDDEN(D+8, LIMIT)
-   TEST STEP!0=N.INT THEN D!6 := STEP!2 OR D!4 := HIDDEN(D+22, STEP)
+   TEST LIMIT!0=N.INT THEN D!5 := LIMIT!2 OR D!3 := HIDDEN(D!7, LIMIT)
+   TEST STEP!0=N.INT THEN D!6 := STEP!2 OR D!4 := HIDDEN(D!7+14, STEP)
    SETLAB(D!1)
    DON := DON+1
 $)
@@ -276,7 +277,7 @@ $)
 AND DOVALUE(Y, N) = Y=0 -> INTNODE(N), MK(N.VAR, T.INT, Y, 0)
 
 AND DOEND() BE                          // of the innermost loop
-$( LET D = DOSTACK+(DON-1)*36
+$( LET D = DOSTACK+(DON-1)*8
    LET V, LIMIT = DOVALUE(D!2, 0), DOVALUE(D!3, D!5)
    LET STEP = DOVALUE(D!4, D!6)
    ADDTO(STEP, V)
@@ -318,7 +319,7 @@ $)
 
 AND PUSHLAB(L) BE
    TEST L=0 THEN OP1(I.CLR, PUSHED())
-   OR OP2(I.MOV, OPER(#27, E.ADR, X.CODE, !L), PUSHED())
+   OR OP2(I.MOV, OPER(#27, E.ADR, X.CODE, LABADDR(L)), PUSHED())
 
 AND FORMATARG() = VALOF                 // the operand for a format's address
 $( IF DIGIT(CH()) DO
