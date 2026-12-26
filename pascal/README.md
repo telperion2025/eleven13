@@ -44,7 +44,8 @@ RT-11 looks for input in a loop instead of waiting for an interrupt, so it keeps
 
 ## Differences from the Python version
 
-- There is no graphical window. `--console` chooses what the text output is translated for; `raw` passes on every character, NUL and DEL included, for a terminal emulator with a window of its own.
+- There is no graphical window. `--console` chooses what the text output is translated for; `raw` passes on every character, NUL and DEL included, for a terminal emulator with a window of its own. The Python version's windows can run this emulator behind them, and do so when it has been built.
+- `--line2` takes only a terminal device, not `4010`.
 - Ctrl-C reaches the PDP-11, and Ctrl-E is the BREAK key. In the Python version Ctrl-C is BREAK.
 - The monitor has `P`, answers `?` to a bad address, and waits for input.
 - The TQK11 tape controller works with the 2.11BSD driver. The Python version returns no credits to the driver, garbles the second step of the initialisation, reports data at a tape mark, and counts records and tape marks together when it skips files.

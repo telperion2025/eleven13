@@ -1,4 +1,5 @@
-{ DL11 serial line: the console, at 177560.
+{ DL11 serial line: the console, at 177560. With --line2 there is a second one, at
+  176500 with the vectors 300 and 304.
 
     177560 RCSR  receiver status      <7> done, <6> interrupt enable
     177562 RBUF  received character   reading it clears done
@@ -16,18 +17,25 @@ uses SystemClock, Bus, StateIO, Terminals;
 
 const
   DL11_BASE = &177560;
+  DL11_VECTOR = &60;           { receiver; the transmitter's is 4 higher }
+  LINE2_BASE = &176500;
+  LINE2_VECTOR = &300;
 
 type
   TDl11 = class(TBusDevice)
   private
     FTerminal: TTerminal;
+    FVector: longint;
     FReceived, FSending: longint;
     FRxDone, FRxIe, FTxDone, FTxIe: boolean;
+    FBlocked: boolean;           { the terminal could not take the character yet }
     procedure PollInput;
+    procedure Transmit;
   protected
     procedure HandleEvent(Kind: TEventKind); override;
   public
-    constructor Create(AClock: TSystemClock; ATerminal: TTerminal);
+    constructor Create(AClock: TSystemClock; ATerminal: TTerminal;
+      ABase: longint = DL11_BASE; AVector: longint = DL11_VECTOR);
     procedure Reset; override;
     function ReadWord(Offset: longint): longint; override;
     procedure WriteWord(Offset, Value: longint); override;
@@ -47,16 +55,15 @@ const
   CSR_DONE = &200;
   CSR_IE   = &100;
 
-  VECTOR_RX = &60;
-  VECTOR_TX = &64;
   LEVEL     = 4;
 
   TX_CYCLES   = &1000;
   POLL_CYCLES = &15000;       { about the time of a character at 9600 baud }
 
-constructor TDl11.Create(AClock: TSystemClock; ATerminal: TTerminal);
+constructor TDl11.Create(AClock: TSystemClock; ATerminal: TTerminal; ABase, AVector: longint);
 begin
-  inherited Create(AClock, 'DL11', DL11_BASE, 8);
+  inherited Create(AClock, 'DL11', ABase, 8);
+  FVector := AVector;
   FTerminal := ATerminal;
   Reset;
 end;
@@ -64,6 +71,7 @@ end;
 procedure TDl11.Reset;
 begin
   FTxDone := true;
+  FBlocked := false;
   FRxDone := false;
   FRxIe := false;
   FTxIe := false;
@@ -71,10 +79,24 @@ begin
   FClock.Schedule(POLL_CYCLES, self, evPump);
 end;
 
+{ While the terminal can take nothing, the transmitter stays busy, and PollInput tries
+  again. That is not an event of its own: a PDP-11 that waits is to stay idle. }
+procedure TDl11.Transmit;
+begin
+  FBlocked := not FTerminal.Ready;
+  if FBlocked then
+    exit;
+  FTerminal.Write(FSending);
+  FTxDone := true;
+  Rearm(FVector + 4);
+end;
+
 procedure TDl11.PollInput;
 var
   Key: longint;
 begin
+  if FBlocked then
+    Transmit;
   if not FRxDone then
   begin
     Key := FTerminal.Read;
@@ -82,7 +104,7 @@ begin
     begin
       FReceived := Key;
       FRxDone := true;
-      Rearm(VECTOR_RX);
+      Rearm(FVector);
     end;
   end;
   FClock.Schedule(POLL_CYCLES, self, evPump);
@@ -92,12 +114,10 @@ procedure TDl11.HandleEvent(Kind: TEventKind);
 begin
   if Kind = evPump then
     PollInput
+  else if FTxDone and (Base <> DL11_BASE) then
+    exit                                 { PollInput was first, after a restore }
   else
-  begin
-    FTerminal.Write(FSending);
-    FTxDone := true;
-    Rearm(VECTOR_TX);
-  end;
+    Transmit;
 end;
 
 function StatusBits(Done, Ie: boolean): longint;
@@ -149,9 +169,9 @@ end;
 procedure TDl11.GetRequests(var Requests: TInterruptRequests);
 begin
   if FRxDone and FRxIe then
-    Requests.Add(VECTOR_RX, LEVEL);
+    Requests.Add(FVector, LEVEL);
   if FTxDone and FTxIe then
-    Requests.Add(VECTOR_TX, LEVEL);
+    Requests.Add(FVector + 4, LEVEL);
 end;
 
 procedure TDl11.State(Archive: TStateArchive);
@@ -163,6 +183,8 @@ begin
   Archive.Bool('tx_done', FTxDone);
   Archive.Bool('tx_ie', FTxIe);
   Archive.Int('tx_byte', FSending);
+  if not Archive.Saving then
+    FBlocked := (Base <> DL11_BASE) and not FTxDone;      { the console never is }
 end;
 
 end.

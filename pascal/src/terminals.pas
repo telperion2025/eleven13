@@ -61,6 +61,8 @@ type
     constructor Create(AHost: THostConsole);
     function Read: longint; virtual;
     procedure Write(Value: longint); virtual;
+    { Write can take a character without waiting. }
+    function Ready: boolean; virtual;
   end;
 
   { --console raw: every 7-bit character, NUL and DEL included, for a terminal that does
@@ -68,6 +70,19 @@ type
   TRawTerminal = class(TTerminal)
   public
     procedure Write(Value: longint); override;
+  end;
+
+  { --line2: a terminal device other than standard input and output. Every 7-bit character
+    passes. It never keeps the PDP-11 waiting: when the device can take no more, Ready is
+    false, and the serial line stays busy. }
+  TDeviceTerminal = class(TTerminal)
+  private
+    FHandle, FUnsent: longint;
+  public
+    constructor Create(const Path: string);
+    function Read: longint; override;
+    procedure Write(Value: longint); override;
+    function Ready: boolean; override;
   end;
 
   { VT52 escape sequences, translated to those of the VT100. ESC < ends the
@@ -277,6 +292,50 @@ end;
 procedure TTerminal.Put(Value: longint);
 begin
   FHost.Write(Value);
+end;
+
+function TTerminal.Ready: boolean;
+begin
+  Result := true;
+end;
+
+constructor TDeviceTerminal.Create(const Path: string);
+begin
+  inherited Create(nil);
+  FUnsent := NO_BYTE;
+  FHandle := fpOpen(Path, O_RDWR or O_NOCTTY or O_NONBLOCK);
+  if FHandle < 0 then
+    raise EUserError.CreateFmt('--line2: %s: %s', [Path, SysErrorMessage(fpGetErrno)]);
+end;
+
+function TDeviceTerminal.Read: longint;
+var
+  Value: byte;
+begin
+  Result := NO_BYTE;
+  if fpRead(FHandle, Value, 1) = 1 then
+    Result := Value and 127;
+end;
+
+procedure TDeviceTerminal.Write(Value: longint);
+begin
+  FUnsent := Value and 127;
+  Ready;
+end;
+
+function TDeviceTerminal.Ready: boolean;
+var
+  Value: byte;
+begin
+  if FUnsent <> NO_BYTE then
+  begin
+    Value := FUnsent;
+    { After any other error nobody is reading any more: throw it away. }
+    if (fpWrite(FHandle, Value, 1) = 1)
+      or ((fpGetErrno <> ESysEAGAIN) and (fpGetErrno <> ESysEINTR)) then
+      FUnsent := NO_BYTE;
+  end;
+  Result := FUnsent = NO_BYTE;
 end;
 
 procedure TRawTerminal.Write(Value: longint);

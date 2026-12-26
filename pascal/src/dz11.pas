@@ -20,11 +20,12 @@ uses SystemClock, Bus, StateIO;
 
 const
   DZ11_BASE = &160100;
+  DZ11_VECTOR = &300;          { receiver; the transmitter's is 4 higher }
 
 type
   TDz11 = class(TBusDevice)
   private
-    FLevel: longint;
+    FLevel, FVector: longint;
     FCsr, FRbuf, FLpr, FTcr, FMsr, FTdr: longint;
     FSilo: specialize TArray<longint>;
     FSending, FSendingLine: longint;
@@ -32,7 +33,8 @@ type
   protected
     procedure HandleEvent(Kind: TEventKind); override;
   public
-    constructor Create(AClock: TSystemClock; ALevel: longint);
+    constructor Create(AClock: TSystemClock; ALevel: longint;
+      AVector: longint = DZ11_VECTOR);
     procedure Reset; override;
     function ReadWord(Offset: longint): longint; override;
     procedure WriteWord(Offset, Value: longint); override;
@@ -59,16 +61,14 @@ const
   CSR_TRDY  = &100000;
   CSR_RW    = CSR_SCAN or CSR_RIE or CSR_SAE or CSR_TIE;
 
-  VECTOR_RX = &300;
-  VECTOR_TX = &304;
-
   TX_CYCLES   = &1000;
   SCAN_CYCLES = &310;
 
-constructor TDz11.Create(AClock: TSystemClock; ALevel: longint);
+constructor TDz11.Create(AClock: TSystemClock; ALevel, AVector: longint);
 begin
   inherited Create(AClock, 'DZ11', DZ11_BASE, 8);
   FLevel := ALevel;
+  FVector := AVector;
   Reset;
 end;
 
@@ -92,7 +92,7 @@ begin
   else
   begin
     FCsr := FCsr or CSR_TRDY;
-    Rearm(VECTOR_TX);
+    Rearm(FVector + 4);
   end;
 end;
 
@@ -156,9 +156,9 @@ procedure TDz11.GetRequests(var Requests: TInterruptRequests);
 begin
   if (FCsr and CSR_RIE <> 0) and ((FCsr and CSR_RDONE <> 0)
     or (FCsr and (CSR_SAE or CSR_ALARM) = CSR_SAE or CSR_ALARM)) then
-    Requests.Add(VECTOR_RX, FLevel);
+    Requests.Add(FVector, FLevel);
   if FCsr and (CSR_TIE or CSR_TRDY) = CSR_TIE or CSR_TRDY then
-    Requests.Add(VECTOR_TX, FLevel);
+    Requests.Add(FVector + 4, FLevel);
 end;
 
 procedure TDz11.State(Archive: TStateArchive);

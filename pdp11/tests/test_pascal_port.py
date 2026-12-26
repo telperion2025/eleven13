@@ -22,6 +22,7 @@ import select
 import shutil
 import subprocess
 import time
+import tty
 from array import array
 from collections.abc import Iterator
 from pathlib import Path
@@ -488,6 +489,29 @@ def test_console_raw_passes_every_character(console: str, expected: bytes) -> No
     result = subprocess.run([EMULATOR, "--machine", "11/20", "--console", console],
                             input=f"{deposits}G1000\nQ\n".encode(), capture_output=True, check=True)
     assert expected in result.stdout
+
+
+def test_second_line(tmp_path: Path) -> None:
+    """The PDP-11 sends back what arrives on the line at 176500."""
+    master, slave = pty.openpty()
+    tty.setraw(slave)
+    program = [0o105737, 0o176500, 0o100375, 0o113700, 0o176502,     # TSTB, BPL, MOVB to R0
+               0o110037, 0o176506, 0o000770]                         # MOVB from R0, BR
+    deposits = "".join(f"{0o1000 + 2 * i:o}\\\r{word:o}\r" for i, word in enumerate(program))
+    pdp11 = Console(["--machine", "11/20", "--line2", os.ttyname(slave)])
+    try:
+        os.write(pdp11.master, f"{deposits}G1000\r".encode())
+        pdp11.run_until("G1000")
+        echo = b""
+        os.write(master, b"4010\0\x7f")
+        while len(echo) < 6:
+            assert select.select([master], [], [], 30)[0], echo
+            echo += os.read(master, 100)
+        assert echo == b"4010\0\x7f"
+    finally:
+        pdp11.close()
+        os.close(master)
+        os.close(slave)
 
 
 @pytest.mark.slow

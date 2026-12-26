@@ -12,7 +12,7 @@ type
     Machine: string;
     Memory: longint;                         { words; 0: as much as the machine can have }
     Disk, Rk, Rl, Rp, Tape, Tu, PaperTape: TStringArray;
-    Console: string;
+    Console, Line2: string;
     Vt11: boolean;
     Boot, BootRom: string;
     Switches: longint;
@@ -42,7 +42,8 @@ const
   + '  --config FILE.json   "memory_words" and "devices" for this run'#10
   + '  --vt11               add a VT11 vector display processor'#10
   + '  --console TERMINAL   vt100 (default), vt52, la36, odt, or raw (for a terminal'#10
-  + '                       with a window of its own)'#10#10
+  + '                       with a window of its own)'#10
+  + '  --line2 DEVICE       a second serial line at 176500, vector 300, to a terminal device'#10#10
   + 'Speed:'#10
   + '  (default)            as fast as possible, but idle time passes in real time'#10
   + '  --maxspeed           as fast as possible, also when the PDP-11 waits'#10
@@ -178,6 +179,7 @@ begin
       '--tu': Append(Result.Tu);
       '--papertape': Append(Result.PaperTape);
       '--console': Result.Console := OneOf('vt100 vt52 la36 odt raw');
+      '--line2': Result.Line2 := Text;
       '--boot': Result.Boot := OneOf('rx rk rl rp mt mm');
       '--bootrom': Result.BootRom := Text;
       '--switches': Result.Switches := Octal and &177777;

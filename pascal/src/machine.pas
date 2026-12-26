@@ -138,6 +138,7 @@ var
   PaperTapes: array of TPaperTape;
   Image: TDiskImage;
   IsUnibus: boolean;
+  Dz11Vector: longint;
 
   function Listed(const Wanted: string): boolean;
   var
@@ -190,9 +191,9 @@ var
       'kw11p': Device := TKw11P.Create(Clock);
       'dz11':
         if IsUnibus then
-          Device := TDz11.Create(Clock, 5)
+          Device := TDz11.Create(Clock, 5, Dz11Vector)
         else
-          Device := TDz11.Create(Clock, 4);
+          Device := TDz11.Create(Clock, 4, Dz11Vector);
       'rk11_rk05': Device := TRk11.Create(Clock, Board.DmaPort, RkImages);
       'rx11': Device := TRx11.Create(Clock, OptionalDisk(RxImages, 0), OptionalDisk(RxImages, 1));
       'rl11': Device := TRl11.Create(Clock, Board.DmaPort, RlImages);
@@ -296,10 +297,17 @@ begin
       Need('tm11', 1)
     else
       Need('tqk11', 1);
+  { Vectors from 300 up go to DL11s first, and then to DZ11s. }
+  Dz11Vector := DZ11_VECTOR;
+  if Options.Line2 <> '' then
+    Dz11Vector := LINE2_VECTOR + &10;
   for Name in Names do
     Build(Name);
   IgnoreExtra(Options.Tape);
   IgnoreExtra(Options.PaperTape);
+  if Options.Line2 <> '' then
+    Board.AttachDevice(TDl11.Create(Clock, TDeviceTerminal.Create(Options.Line2), LINE2_BASE,
+      LINE2_VECTOR));
   if Options.Vt11 then
     Board.AttachDevice(TVt11.Create(Clock, Board.DmaPort));
 end;
