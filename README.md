@@ -59,6 +59,10 @@ Start the first system, "PDP-11/03 with a VT52 and a Tektronix 4010", and type `
 
 The 11/70 also runs RSX-11D V6.2 and Unix V6, V7, 2.9BSD and 2.11BSD, from images that are not in this repository. [The operator manual](docs/operator-manual.md#systems-that-have-been-run-on-the-1170) has the commands.
 
+## The Free Pascal version
+
+[`pascal/`](pascal/README.md) has the same emulator in Pascal. It is about 150 times as fast, and needs only the Free Pascal compiler: `make -C pascal`. The windows use it when it has been built. The Python version is the reference that it is tested against.
+
 ## Quality gates (spec §18.2)
 
 ```sh
@@ -97,6 +101,7 @@ pdp11/            the emulator package (layout fixed by DESIGN.md §3)
   control/        ODT front panel, debugger, snapshots, ROM loader
   tests/          skeleton tests + cpu_golden.py + device/diagnostic suites
 demos/            programs for the PDP-11, with their source
+pascal/           the emulator in Free Pascal, with its own README
 docs/             the manuals above
 DESIGN.md         the binding specification
 ```
