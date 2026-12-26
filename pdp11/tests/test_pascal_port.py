@@ -479,6 +479,17 @@ def test_stop_save_and_go_on(tmp_path: Path) -> None:
         rt11.close()
 
 
+@pytest.mark.parametrize(("console", "expected"), [("vt100", b"<>"), ("raw", b"<\0\x7f>")])
+def test_console_raw_passes_every_character(console: str, expected: bytes) -> None:
+    wait = [0o105737, 0o177564, 0o100375]               # TSTB @#XCSR, BPL .-4
+    program = [word for byte in b"<\0\x7f>" for word in (*wait, 0o112737, byte, 0o177566)]
+    deposits = "".join(f"{0o1000 + 2 * i:o}\\\n{word:o}\n"
+                       for i, word in enumerate([*program, *wait, 0]))
+    result = subprocess.run([EMULATOR, "--machine", "11/20", "--console", console],
+                            input=f"{deposits}G1000\nQ\n".encode(), capture_output=True, check=True)
+    assert expected in result.stdout
+
+
 @pytest.mark.slow
 def test_ends_when_the_terminal_goes_away(tmp_path: Path) -> None:
     rt11 = Console(boot_arguments("11/20", "rk", tmp_path / "system.dsk"))

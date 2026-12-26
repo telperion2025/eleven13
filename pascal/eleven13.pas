@@ -136,6 +136,7 @@ begin
       case Options.Console of
         'vt52': Terminal := TVt52.Create(Host);
         'la36': Terminal := TLa36.Create(Host);
+        'raw': Terminal := TRawTerminal.Create(Host);
       else
         Terminal := TTerminal.Create(Host);
       end;

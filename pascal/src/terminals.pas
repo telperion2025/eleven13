@@ -60,7 +60,14 @@ type
   public
     constructor Create(AHost: THostConsole);
     function Read: longint; virtual;
-    procedure Write(Value: longint);
+    procedure Write(Value: longint); virtual;
+  end;
+
+  { --console raw: every 7-bit character, NUL and DEL included, for a terminal that does
+    all of its own work. To a Tektronix 4010, DEL is half of a coordinate. }
+  TRawTerminal = class(TTerminal)
+  public
+    procedure Write(Value: longint); override;
   end;
 
   { VT52 escape sequences, translated to those of the VT100. ESC < ends the
@@ -270,6 +277,11 @@ end;
 procedure TTerminal.Put(Value: longint);
 begin
   FHost.Write(Value);
+end;
+
+procedure TRawTerminal.Write(Value: longint);
+begin
+  Put(Value and 127);
 end;
 
 procedure TVt52.Send(const Text: string);

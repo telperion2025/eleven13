@@ -41,7 +41,8 @@ const
   + '  --switches OCTAL     console switches (11/20 and 11/70)'#10
   + '  --config FILE.json   "memory_words" and "devices" for this run'#10
   + '  --vt11               add a VT11 vector display processor'#10
-  + '  --console TERMINAL   vt100 (default), vt52, la36 or odt'#10#10
+  + '  --console TERMINAL   vt100 (default), vt52, la36, odt, or raw (for a terminal'#10
+  + '                       with a window of its own)'#10#10
   + 'Speed:'#10
   + '  (default)            as fast as possible, but idle time passes in real time'#10
   + '  --maxspeed           as fast as possible, also when the PDP-11 waits'#10
@@ -176,7 +177,7 @@ begin
       '--tape': Append(Result.Tape);
       '--tu': Append(Result.Tu);
       '--papertape': Append(Result.PaperTape);
-      '--console': Result.Console := OneOf('vt100 vt52 la36 odt');
+      '--console': Result.Console := OneOf('vt100 vt52 la36 odt raw');
       '--boot': Result.Boot := OneOf('rx rk rl rp mt mm');
       '--bootrom': Result.BootRom := Text;
       '--switches': Result.Switches := Octal and &177777;
