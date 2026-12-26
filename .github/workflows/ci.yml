@@ -85,6 +85,9 @@ jobs:
           cat ~/Library/Logs/eleven13.log
           pgrep -fl bin/eleven13
           screencapture -x start.png || true
+          # Quit the app: its "uv run" holds the lock that setup-uv needs afterwards
+          pkill -f Eleven13.app/Contents/MacOS/eleven13
+          pkill -f bin/eleven13
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
