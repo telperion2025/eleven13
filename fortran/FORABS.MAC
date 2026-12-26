@@ -1,0 +1,116 @@
+	.TITLE	FORABS	FORTRAN library: simple functions
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; For all functions R5 is the address of the number of arguments, and their
+; addresses follow. The result is in R0, or R0 and R1.
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+.MACRO	REAL	N		; R0, R1 := argument N
+	MOV	2*N(R5),R2
+	MOV	(R2)+,R0
+	MOV	(R2),R1
+.ENDM
+.MACRO	PUSH	N		; push the real argument N
+	MOV	2*N(R5),R2
+	MOV	2(R2),-(SP)
+	MOV	(R2),-(SP)
+.ENDM
+.MACRO	POP
+	MOV	(SP)+,R0
+	MOV	(SP)+,R1
+.ENDM
+
+ABS::	REAL	1
+	BIC	#100000,R0
+	RTS	PC
+
+IABS::	MOV	@2(R5),R0
+	BPL	1$
+	NEG	R0
+1$:	RTS	PC
+
+; Without the fraction
+
+AINT::	REAL	1
+FRACT:	MOV	R0,R4
+	ASL	R4
+	CLRB	R4
+	SWAB	R4			; the exponent + 200
+	SUB	#230,R4			; 24 or more: a whole number
+	BGE	3$
+	CMP	R4,#-24.
+	BLE	2$
+	MOV	#-1,R2
+	MOV	R2,R3
+1$:	ASL	R3
+	ROL	R2
+	INC	R4
+	BNE	1$
+	COM	R2
+	COM	R3
+	BIC	R2,R0
+	BIC	R3,R1
+	RTS	PC
+2$:	CLR	R0
+	CLR	R1
+3$:	RTS	PC
+
+MOD::	MOV	@2(R5),R0
+	MOV	@4(R5),R1
+	JSR	PC,$DVI
+	MOV	@4(R5),R1
+	JSR	PC,$MLI
+	NEG	R0
+	ADD	@2(R5),R0
+	RTS	PC
+
+AMOD::	PUSH	1
+	PUSH	1
+	PUSH	2
+	JSR	PC,$DVF
+	POP
+	JSR	PC,FRACT
+	MOV	R1,-(SP)
+	MOV	R0,-(SP)
+	PUSH	2
+	JSR	PC,$MLF
+	JSR	PC,$SBF
+	POP
+	RTS	PC
+
+SIGN::	REAL	1
+	BIC	#100000,R0
+	TST	@4(R5)
+	BPL	1$
+	TST	R0
+	BEQ	1$
+	ADD	#100000,R0
+1$:	RTS	PC
+
+ISIGN::	MOV	@2(R5),R0
+	BPL	1$
+	NEG	R0
+1$:	TST	@4(R5)
+	BPL	2$
+	NEG	R0
+2$:	RTS	PC
+
+DIM::	PUSH	1
+	PUSH	2
+	JSR	PC,$SBF
+	POP
+	TST	R0
+	BPL	1$
+	CLR	R0
+	CLR	R1
+1$:	RTS	PC
+
+IDIM::	MOV	@2(R5),R0
+	SUB	@4(R5),R0
+	BPL	1$
+	CLR	R0
+1$:	RTS	PC
+
+	.END

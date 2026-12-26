@@ -1,0 +1,177 @@
+
+	.SBTTL	WHAT THE COMPILER'S CODE CALLS
+
+$ADF::	JMP	@FPVADD			; the operands are on the stack
+$SBF::	JMP	@FPVSUB
+$MLF::	JMP	@FPVMUL
+$DVF::	JMP	@FPVDIV
+$CMF::	JMP	FPCMP
+$FLT::	JMP	FPFLT
+$FIX::	JMP	FPFIX
+FAIL:	JMP	$FAIL
+
+; The same operations by the names and in the way of DEC's FORTRAN, for old
+; routines in MACRO: the address of the next step is at (R4)+.
+
+ADF$SS::JSR	PC,THREAD
+	.WORD	$ADF
+SUF$SS::JSR	PC,THREAD
+	.WORD	$SBF
+MUF$SS::JSR	PC,THREAD
+	.WORD	$MLF
+DIF$SS::JSR	PC,THREAD
+	.WORD	$DVF
+THREAD:	MOV	@(SP)+,R0
+	MOV	R4,SAVER4
+	JSR	PC,(R0)
+	MOV	SAVER4,R4
+	JMP	@(R4)+
+SAVER4:	.WORD	0
+
+; Whole numbers: R0 := R0 op R1
+
+$MLI::	TST	$EIS
+	BEQ	1$
+	.WORD	070001			; MUL R1,R0
+	MOV	R1,R0
+	RTS	PC
+1$:	MOV	R2,-(SP)
+	MOV	R0,R2
+	CLR	R0
+2$:	ASR	R1			; add R2 for each bit of R1
+	BIC	#100000,R1
+	BCC	3$
+	ADD	R2,R0
+3$:	ASL	R2
+	TST	R1
+	BNE	2$
+	MOV	(SP)+,R2
+	RTS	PC
+
+$DVI::	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R1,R2
+	BNE	1$
+	MOV	#FPMDIV,R1
+	JMP	FAIL
+1$:	MOV	R0,-(SP)		; the sign of the result
+	TST	R2
+	BPL	2$
+	NEG	R2
+	ADD	#100000,(SP)
+2$:	MOV	R0,R1
+	BPL	3$
+	NEG	R1
+3$:	CLR	R0			; R0, R1 / R2
+	MOV	#16.,R3
+4$:	ASL	R1
+	ROL	R0
+	CMP	R0,R2
+	BLO	5$
+	SUB	R2,R0
+	INC	R1
+5$:	DEC	R3
+	BNE	4$
+	MOV	R1,R0
+	TST	(SP)+
+	BPL	6$
+	NEG	R0
+6$:	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	RTS	PC
+
+; R0 ** R1
+
+$PWI::	MOV	R2,-(SP)
+	MOV	R3,-(SP)
+	MOV	R0,R2			; the base
+	MOV	R1,R3
+	BMI	4$
+	MOV	#1,-(SP)
+1$:	ASR	R3
+	BCC	2$
+	MOV	(SP)+,R0
+	MOV	R2,R1
+	JSR	PC,$MLI
+	MOV	R0,-(SP)
+2$:	TST	R3
+	BEQ	3$
+	MOV	R2,R0
+	MOV	R2,R1
+	JSR	PC,$MLI
+	MOV	R0,R2
+	BR	1$
+3$:	MOV	(SP)+,R0
+	MOV	(SP)+,R3
+	MOV	(SP)+,R2
+	RTS	PC
+4$:	MOV	#1,R0			; 1/(R2**N): 0 except for 1 and -1
+	MOV	R2,R1
+	JSR	PC,$DVI
+	MOV	R0,R2
+	BNE	5$
+	CLR	-(SP)
+	BR	3$
+5$:	NEG	R3
+	MOV	#1,-(SP)
+	BR	1$
+
+; A real number on the stack ** the whole number R0; the result replaces it.
+
+$PWN::	MOV	R0,PWNN
+	BPL	1$
+	NEG	PWNN
+1$:	MOV	R0,PWNS
+	MOV	(SP)+,PWNR
+	MOV	(SP)+,PWNB
+	MOV	(SP)+,PWNB+2
+	MOV	#40200,PWNV		; 1.0
+	CLR	PWNV+2
+2$:	ASR	PWNN
+	BCC	3$
+	LOAD	PWNV
+	LOAD	PWNB
+	JSR	PC,$MLF
+	STORE	PWNV
+3$:	TST	PWNN
+	BEQ	4$
+	LOAD	PWNB
+	LOAD	PWNB
+	JSR	PC,$MLF
+	STORE	PWNB
+	BR	2$
+4$:	TST	PWNS
+	BPL	5$
+	CLR	-(SP)
+	MOV	#40200,-(SP)
+	LOAD	PWNV
+	JSR	PC,$DVF
+	JMP	@PWNR
+5$:	LOAD	PWNV
+	JMP	@PWNR
+
+; Two real numbers on the stack: A ** B = EXP(B*ALOG(A)). 0 ** B is 0.
+
+$PWR::	MOV	(SP)+,PWNR
+	STORE	PWNB
+	MOV	(SP),R0
+	MOV	2(SP),R1
+	BIT	#77600,R0
+	BEQ	1$
+	CMP	(SP)+,(SP)+
+	JSR	PC,FPLOG
+	PUSHR
+	LOAD	PWNB
+	JSR	PC,$MLF
+	POPR
+	JSR	PC,FPEXPO
+	PUSHR
+1$:	JMP	@PWNR
+
+PWNN:	.WORD	0
+PWNS:	.WORD	0
+PWNR:	.WORD	0
+PWNB:	.BLKW	2
+PWNV:	.BLKW	2
+
+	.END

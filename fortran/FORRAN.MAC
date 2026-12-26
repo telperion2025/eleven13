@@ -1,0 +1,56 @@
+	.TITLE	FORRAN	FORTRAN library: random numbers
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; RAN(I,J) and CALL RANDU(I,J,X): X(n+1) = X(n)*65539 modulo 2**32. I is the
+; low half of X and J the high one. The result is X/2**32, from 0 to 1. If
+; both are 0, it begins with 65539.
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+RANDU::	JSR	PC,RAN
+	MOV	6(R5),R2
+	MOV	R0,(R2)+
+	MOV	R1,(R2)
+	RTS	PC
+
+RAN::	MOV	@2(R5),R1
+	MOV	@4(R5),R0
+	MOV	R0,R2
+	BIS	R1,R2
+	BNE	1$
+	INC	R1			; X*65539 = X*65536 + X*2 + X
+1$:	MOV	R1,R2
+	MOV	R0,R3
+	ASL	R2
+	ROL	R3
+	ADD	R1,R2
+	ADC	R3
+	ADD	R0,R3
+	ADD	R1,R3
+	MOV	R2,@2(R5)
+	MOV	R3,@4(R5)
+	MOV	R3,R0
+	MOV	R2,R1
+	BNE	2$
+	TST	R0
+	BEQ	4$
+2$:	MOV	#200,R2			; to a real number
+3$:	TST	R0
+	BMI	5$
+	ASL	R1
+	ROL	R0
+	DEC	R2
+	BR	3$
+5$:	CLRB	R1			; keep 24 bits, without the first
+	BISB	R0,R1
+	SWAB	R1
+	CLRB	R0
+	SWAB	R0
+	BIC	#200,R0
+	SWAB	R2
+	ASR	R2
+	BIS	R2,R0
+4$:	RTS	PC
+
+	.END

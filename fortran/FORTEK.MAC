@@ -1,0 +1,248 @@
+	.TITLE	FORTEK	FORTRAN library: the Tektronix 4010
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; The names are those of Tektronix's own Terminal Control System (PLOT-10).
+; The screen has 1024 points across and 780 up; 0,0 is at the bottom left.
+;
+; CALL INITT(IBAUD)		begin, and clear the screen
+; CALL ERASE  CALL NEWPAG	clear it; NEWPAG also goes to the top left
+; CALL MOVABS(IX,IY)		go there
+; CALL DRWABS(IX,IY)		draw a line from where we are
+; CALL PNTABS(IX,IY)		a point
+; CALL MOVREL DRWREL PNTREL	the same from where we are, by IX, IY
+; CALL ANMODE			back to writing text, where we are
+; CALL AOUTST(N,TEXT)		write N characters where we are
+; CALL ANCHO(ICHAR)		write one, given by its number
+; CALL HOME  CALL BELL
+; CALL SCURSR(ICHAR,IX,IY)	let the user point with the cross hairs; ICHAR
+;				is the key
+; CALL SEELOC(IX,IY)		where we are
+; CALL FINITT(IX,IY)		go there and end the drawing
+;
+; The 4010 is on the second serial line, at 176500, if there is one, and
+; otherwise it is the console.
+
+	.MCALL	.GTIM,.TTYIN
+
+GS	= 35			; the next line is a dark one
+US	= 37			; text
+ESC	= 33
+SUBCH	= 32
+FF	= 14
+TPS	= 177564
+TEK	= 176500
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+INITT::	JMP	NEWPAG
+
+NEWPAG::JSR	PC,ERASE
+HOME::	CLR	TX
+	MOV	#767.,TY
+	JSR	PC,MOVE
+	JMP	ANMODE
+
+ERASE::	MOV	#ESC,R0
+	JSR	PC,OUT
+	MOV	#FF,R0
+	JSR	PC,OUT
+	CLR	$GRAF
+	CLR	$TTYCO
+	.GTIM	#AREA,#CLOCK
+	MOV	CLOCK+2,R2
+	CLR	R3
+1$:	.GTIM	#AREA,#CLOCK		; the flash takes a second
+	MOV	CLOCK+2,R0
+	SUB	R2,R0
+	CMP	R0,#60.
+	BHIS	2$
+	INC	R3			; is there no clock?
+	BPL	1$
+2$:	RTS	PC
+
+MOVABS::MOV	@2(R5),TX
+	MOV	@4(R5),TY
+MOVE:	MOV	#GS,R0
+	JSR	PC,OUT
+	JMP	POINT
+
+DRWABS::JSR	PC,GRAPH
+	MOV	@2(R5),TX
+	MOV	@4(R5),TY
+	JMP	POINT
+
+PNTABS::JSR	PC,MOVABS
+	JMP	POINT
+
+MOVREL::ADD	@2(R5),TX
+	ADD	@4(R5),TY
+	BR	MOVE
+
+DRWREL::JSR	PC,GRAPH
+	ADD	@2(R5),TX
+	ADD	@4(R5),TY
+	JMP	POINT
+
+PNTREL::JSR	PC,MOVREL
+	JMP	POINT
+
+SEELOC::MOV	TX,@2(R5)
+	MOV	TY,@4(R5)
+	RTS	PC
+
+ANMODE::MOV	#US,R0
+	JSR	PC,OUT
+	CLR	$GRAF
+	CLR	INGRAF
+	RTS	PC
+
+BELL::	MOV	#7,R0
+	JMP	OUT
+
+FINITT::JSR	PC,MOVABS
+	JMP	ANMODE
+
+ANCHO::	JSR	PC,ANMODE
+	MOV	@2(R5),R0
+CHAR:	JSR	PC,OUT
+	ADD	#14.,TX			; the width of a letter
+	RTS	PC
+
+AOUTST::JSR	PC,ANMODE
+	MOV	@2(R5),R3
+	BLE	2$
+	MOV	4(R5),R2
+1$:	MOVB	(R2)+,R0
+	JSR	PC,CHAR
+	DEC	R3
+	BNE	1$
+2$:	RTS	PC
+
+SCURSR::MOV	@#44,-(SP)
+	BIS	#10000,@#44		; characters at once, and no echo
+	MOV	#ESC,R0
+	JSR	PC,OUT
+	MOV	#SUBCH,R0
+	JSR	PC,OUT
+	CLR	INGRAF
+	CLR	$GRAF
+1$:	JSR	PC,IN
+	CMP	R0,#40			; RT-11 puts a line feed after a return
+	BLO	1$
+	MOV	R0,@2(R5)
+	JSR	PC,TWO
+	MOV	R1,@4(R5)
+	JSR	PC,TWO
+	MOV	R1,@6(R5)
+	CMP	LINE,#TEK
+	BEQ	2$
+	JSR	PC,IN			; the return at the end
+2$:	MOV	(SP)+,@#44
+	RTS	PC
+
+TWO:	JSR	PC,IN			; R1 := 10 bits in two characters
+	MOV	R0,R1
+	JSR	PC,IN
+	BIC	#177740,R0
+	BIC	#177740,R1
+	ASL	R1
+	ASL	R1
+	ASL	R1
+	ASL	R1
+	ASL	R1
+	BIS	R0,R1
+	RTS	PC
+
+; If text came in between, go back to where we were.
+
+GRAPH:	TST	INGRAF
+	BEQ	1$
+	CMP	LINE,#TEK
+	BEQ	2$
+	TST	$GRAF			; WRITE clears it
+	BNE	2$
+1$:	JMP	MOVE
+2$:	RTS	PC
+
+; Send the point TX, TY.
+
+POINT:	MOV	TY,R1
+	MOV	#140,R2
+	JSR	PC,PAIR
+	MOV	TX,R1
+	MOV	#100,R2
+	JSR	PC,PAIR
+	INC	INGRAF
+	CMP	LINE,#TEK
+	BEQ	1$
+	INC	$GRAF
+	CLR	$TTYCO
+1$:	RTS	PC
+
+PAIR:	MOV	R1,R0
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	ASR	R0
+	BIC	#177740,R0
+	BIS	#40,R0
+	JSR	PC,OUT
+	MOV	R1,R0
+	BIC	#177740,R0
+	BIS	R2,R0
+
+; Send the character R0. It goes to the console itself, for RT-11 would
+; begin a new line after 80 characters.
+
+OUT:	MOV	R1,-(SP)
+	MOV	LINE,R1
+	BNE	4$
+	MOV	@#4,-(SP)		; the first time: is there a second line?
+	MOV	#2$,@#4
+	MOV	#TEK,R1
+	TST	(R1)
+	BR	3$
+2$:	MOV	#TPS-4,R1		; no
+	CMP	(SP)+,(SP)+
+3$:	MOV	(SP)+,@#4
+	MOV	R1,LINE
+4$:	CMP	R1,#TEK
+	BEQ	6$
+	TST	$GRAF
+	BNE	6$
+	CLR	-(SP)			; let RT-11 finish what it is writing
+5$:	BIT	#100,@#TPS
+	BEQ	51$
+	DEC	(SP)
+	BNE	5$
+51$:	TST	(SP)+
+6$:	TSTB	4(R1)
+	BPL	6$
+	MOVB	R0,6(R1)
+	MOV	(SP)+,R1
+	RTS	PC
+
+; A character from the 4010 to R0
+
+IN:	CMP	LINE,#TEK
+	BEQ	1$
+	.TTYIN
+	BR	2$
+1$:	TSTB	@#TEK
+	BPL	1$
+	MOV	@#TEK+2,R0
+2$:	BIC	#177600,R0
+	RTS	PC
+
+	.PSECT	OTS$D,RW,D,LCL,REL,CON
+
+TX:	.WORD	0
+TY:	.WORD	0
+LINE:	.WORD	0			; the address of the serial line
+INGRAF:	.WORD	0			; the last character was part of a point
+AREA:	.BLKW	3
+CLOCK:	.BLKW	2
+
+	.END

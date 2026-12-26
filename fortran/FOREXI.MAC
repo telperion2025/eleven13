@@ -1,0 +1,14 @@
+	.TITLE	FOREXI	FORTRAN library: EXIT and SETERR
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+EXIT::	JMP	$EXI
+
+; In DEC's FORTRAN these choose which errors end the program. Here all do.
+
+SETERR::
+ERRSET::RTS	PC
+
+	.END

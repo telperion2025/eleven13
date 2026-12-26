@@ -1,0 +1,273 @@
+	.TITLE	FOROPN	FORTRAN library: OPEN, CLOSE, DEFINE FILE, ASSIGN
+	.IDENT	/V01/
+	.ENABL	GBL,LC
+
+; Assembled after FORDEF
+
+	.MCALL	.TTYIN,.TTYOUT
+
+	.PSECT	OTS$I,RO,I,LCL,REL,CON
+
+; OPEN and CLOSE: at R5 are, as for any CALL, the number of arguments and
+; their addresses. They come in pairs: the number of a keyword, its value.
+
+$OPE::	JSR	PC,WORDS
+	MOV	$UNIT,R0		; close what was there
+	JSR	PC,$LOOKU
+	BEQ	1$
+	JSR	PC,$CLOSU
+1$:	TST	RECSIZ
+	BEQ	3$
+	MOV	RECSIZ,O.RECL
+	TST	BYTES			; without format it is in units of
+	BNE	3$			; 4 bytes
+	ASL	O.RECL
+	ASL	O.RECL
+3$:	JSR	PC,$OPENU
+	CLR	$INIO
+	RTS	PC
+
+$CLO::	JSR	PC,WORDS
+	MOV	$UNIT,R0
+	JSR	PC,$LOOKU
+	BEQ	1$
+	BIS	O.FLAG,L.FLAG(R4)	; perhaps to be deleted
+	JSR	PC,$CLOSU
+1$:	CLR	$INIO
+	RTS	PC
+
+; Read the keywords.
+
+WORDS:	MOV	SP,$IOSP		; where the statement began
+	ADD	#4,$IOSP
+	CLR	$ERRL
+	MOV	#1,$INIO
+	JSR	PC,$NOOPT
+	CLR	RECSIZ
+	CLR	BYTES
+	MOV	(R5)+,R4
+	ASR	R4			; pairs
+1$:	MOV	@(R5)+,R0
+	MOV	(R5)+,R1
+	ASL	R0
+	JSR	PC,@KEYS-2(R0)
+	DEC	R4
+	BNE	1$
+KNONE:	RTS	PC
+
+KEYS:	.WORD	KUNIT,$NAME,KTYPE,KACCES,KFORM,KRECL,KASSV,KREAD,KDISP
+	.WORD	KSIZE,KCC,KERR,KNONE,KMAXR,KNONE,KNONE,KNONE
+
+KUNIT:	MOV	(R1),$UNIT
+	RTS	PC
+
+KTYPE:	MOVB	(R1),R0
+	CLR	O.TYPE
+	CMPB	R0,#'N
+	BEQ	1$
+	INC	O.TYPE
+	CMPB	R0,#'O
+	BEQ	1$
+	INC	O.TYPE
+	CMPB	R0,#'S
+	BEQ	1$
+	INC	O.TYPE
+1$:	RTS	PC
+
+KACCES:	CMPB	(R1),#'D
+	BNE	1$
+	BIS	#F.DIR,O.FLAG
+1$:	CMPB	(R1),#'A
+	BNE	2$
+	INC	O.APP
+	MOV	#1,O.TYPE
+2$:	RTS	PC
+
+KFORM:	CMPB	(R1),#'F
+	BNE	1$
+	INC	BYTES
+1$:	RTS	PC
+
+KRECL:	MOV	(R1),RECSIZ
+	RTS	PC
+
+KASSV:	MOV	R1,O.ASSV
+	RTS	PC
+
+KREAD:	BIS	#F.READ,O.FLAG
+	RTS	PC
+
+KDISP:	CMPB	(R1),#'D
+	BNE	1$
+	BIS	#F.DEL,O.FLAG
+1$:	RTS	PC
+
+KSIZE:	MOV	(R1),O.SIZE
+	RTS	PC
+
+KCC:	MOV	#1,O.CC
+	CMPB	(R1),#'F
+	BEQ	1$
+	INC	O.CC
+	CMPB	(R1),#'L
+	BEQ	1$
+	INC	O.CC
+1$:	RTS	PC
+
+KERR:	MOV	R1,$ERRL
+	RTS	PC
+
+KMAXR:	MOV	(R1),O.MAXR
+	RTS	PC
+
+; DEFINE FILE U(M,N,U,V): U, M, N and V at R5
+
+$DEF::	TST	(R5)+
+	MOV	@(R5)+,R0
+	MOV	R0,-(SP)
+	JSR	PC,$LOOKU		; it is not open any more
+	BEQ	1$
+	JSR	PC,$CLOSU
+1$:	MOV	(SP)+,R0
+	JSR	PC,$WISH
+	MOV	@(R5)+,O.MAXR
+	MOV	@(R5)+,R0
+	ASL	R0
+	MOV	R0,O.RECL
+	MOV	(R5),O.ASSV
+	BIS	#F.DIR,O.FLAG
+	JMP	$WISHD
+
+; CALL ASSIGN(UNIT,NAME,LENGTH,MODE,CONTROL,BUFFERS). All but UNIT can be
+; left out. LENGTH 0: up to a zero or a blank; negative: ask for the name.
+
+ASSIGN::MOV	(R5)+,R4
+	MOV	@(R5)+,R0
+	MOV	R4,-(SP)
+	JSR	PC,$WISH
+	MOV	(SP)+,R4
+	MOV	R1,-(SP)
+	DEC	R4
+	BLE	9$
+	MOV	(R5)+,R1
+	DEC	R4
+	BLE	1$
+	MOV	@(R5)+,R0
+	BEQ	1$
+	BMI	2$
+	CMP	R0,#24.
+	BHI	1$
+	MOV	#ANSWER,R2		; a copy that ends with a zero
+11$:	MOVB	(R1)+,(R2)+
+	DEC	R0
+	BNE	11$
+	CLRB	(R2)
+	BR	4$
+2$:	.TTYOUT	#'*
+	MOV	#ANSWER,R1
+3$:	.TTYIN
+	MOVB	R0,(R1)+
+	CMPB	R0,#12
+	BEQ	31$
+	CMP	R1,#ANSWER+24.
+	BLO	3$
+	DEC	R1
+	BR	3$
+31$:	CLRB	-(R1)
+	CMPB	-(R1),#15
+	BNE	32$
+	CLRB	(R1)
+32$:	CLR	$TTYCO
+4$:	MOV	#ANSWER,R1
+1$:	JSR	PC,$NAME
+	DEC	R4
+	BLE	9$
+	MOV	(R5)+,R1		; the mode: NEW, OLD, SCR or RDO
+	CMPB	(R1),#'R
+	BNE	5$
+	BIS	#F.READ,O.FLAG
+	MOV	#1,O.TYPE
+	BR	6$
+5$:	JSR	PC,KTYPE
+6$:	DEC	R4
+	BLE	9$
+	MOV	(R5)+,R1		; paper control: CC or NC
+	MOV	#1,O.CC
+	CMPB	(R1),#'C
+	BEQ	9$
+	INC	O.CC
+9$:	MOV	(SP)+,R1
+	JMP	$WISHD
+
+; CALL CLOSE(UNIT)
+
+CLOSE::	MOV	@2(R5),R0
+	JSR	PC,$LOOKU
+	BEQ	1$
+	JMP	$CLOSU
+1$:	RTS	PC
+
+; Read the name of a file, DEV:NAME.TYP, at R1 to O.NAME. R4 and R5 stay.
+
+$NAME::	CLR	O.NAME
+	MOV	R1,-(SP)
+1$:	MOVB	(R1)+,R0		; is there a device?
+	CMPB	R0,#':
+	BEQ	2$
+	CMPB	R0,#40
+	BHI	1$
+	MOV	(SP)+,R1
+	BR	3$
+2$:	MOV	(SP)+,R1
+	JSR	PC,PACK
+	MOV	R3,O.NAME
+	INC	R1
+3$:	JSR	PC,PACK
+	MOV	R3,O.NAME+2
+	JSR	PC,PACK
+	MOV	R3,O.NAME+4
+	MOV	#^RDAT,O.NAME+6
+	CMPB	(R1),#'.
+	BNE	4$
+	INC	R1
+	JSR	PC,PACK
+	MOV	R3,O.NAME+6
+4$:	RTS	PC
+
+PACK:	CLR	R3			; three characters to RADIX-50
+	MOV	#3,R2
+1$:	ASL	R3			; R3*50
+	ASL	R3
+	ASL	R3
+	MOV	R3,R0
+	ASL	R3
+	ASL	R3
+	ADD	R0,R3
+	MOVB	(R1),R0
+	CMPB	R0,#'0
+	BLO	4$
+	CMPB	R0,#'9
+	BLOS	2$
+	CMPB	R0,#'a
+	BLO	5$
+	SUB	#40,R0
+5$:	CMPB	R0,#'A
+	BLO	4$
+	CMPB	R0,#'Z
+	BHI	4$
+	SUB	#'A-1,R0
+	BR	3$
+2$:	SUB	#'0-36,R0
+3$:	ADD	R0,R3
+	INC	R1
+4$:	DEC	R2
+	BNE	1$
+	RTS	PC
+
+	.PSECT	OTS$D,RW,D,LCL,REL,CON
+
+RECSIZ:	.WORD	0
+BYTES:	.WORD	0
+ANSWER:	.BLKB	26.
+
+	.END
