@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { FP11 floating-point registers and arithmetic. The instructions are in unit
   CpuFloat; the FIS instructions of the 11/03 (unit CpuEis) share the arithmetic.
 

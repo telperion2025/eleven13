@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { DZ11: eight serial lines, at 160100. Nothing is connected to them: software finds
   the device and can use it, but no line receives anything, and what is sent is
   dropped.

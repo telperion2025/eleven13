@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Branch instructions (spec §3 layout; Processor Handbook): BR and the 15
 conditional branches. Opcode bits 15-8 select the condition (BR = 0o000400

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { RP04, RP06, RP07, RM03 and RM05 disks on the 11/70's RH70 controller at 176700.
 
   Registers of each drive:

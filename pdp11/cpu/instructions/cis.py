@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 CIS — Commercial Instruction Set, character-string ops (spec §3 layout):
 the 0o076xxx group (register operands) and its inline-operand variants

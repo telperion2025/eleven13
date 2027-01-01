@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { Putting a PDP-11 together from the profile, the command line and --config: memory,
   boot PROM, devices in backplane order, and what is in their drives.
 

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { PDP-11 machine code to assembler text, for single steps in the debugger. It covers the
   basic and extended instructions; floating-point and commercial ones appear as numbers.
 

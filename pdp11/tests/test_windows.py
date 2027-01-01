@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """The real windows: a ready-made system from the start window, RT-11 on the VT52, and the
 demonstration on the 4010 beside it. Needs a screen, and is skipped without one."""
 

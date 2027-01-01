@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Q-Bus arbitration + LSI-11 bus-error quirk tests (spec §6.1/§5.5) — M4.
 

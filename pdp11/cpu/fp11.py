@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 FP11 floating-point arithmetic and registers (spec §5.8). The instruction group
 is in cpu/instructions/fp11.py; FIS (cpu/instructions/eis.py) shares the

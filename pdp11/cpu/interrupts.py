@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Interrupt scheduling: IPL levels and between-instruction sampling (spec §5.5).
 

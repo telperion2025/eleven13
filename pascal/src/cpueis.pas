@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The extended instruction set (MUL, DIV, ASH, ASHC, XOR, SOB, SXT) and the
   floating instruction set of the 11/03 (FADD, FSUB, FMUL, FDIV).
 

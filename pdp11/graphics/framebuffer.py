@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 VT11-class vector graphics device (spec §3 layout, §8): a calligraphic
 display processor with a pixel framebuffer, target for the optional pixel

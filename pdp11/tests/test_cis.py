@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 M6: CIS character-string instructions on the 11/94 (J-11 on-chip CIS;
 spec §3/§5.4) — the 0o076xxx group per SIMH pdp11_cis.c: MOVC/MOVRC/MOVTC,

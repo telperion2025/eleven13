@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { VT11 graphic display processor, at 176600.
 
     176600 DPC  address of the display program; writing it starts the processor

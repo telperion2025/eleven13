@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 FP11 floating-point instruction group (spec §3 layout; §5.8): opcodes 170000-177777.
 IR<11:8> selects the operation, IR<7:6> an accumulator AC0-AC3, IR<5:0> the

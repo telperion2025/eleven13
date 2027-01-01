@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Trap dispatch: vector lookup, PSW/PC save and restore (spec §5.5).
 

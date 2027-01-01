@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The registers of the processor: everything that a snapshot has to keep.
 
   On machines with memory management R6 exists once per mode, and R0-R5 come in

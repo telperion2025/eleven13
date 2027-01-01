@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 CPU core: fetch, decode, execute loop. M1 scope: 11/20 BASE instructions
 over flat memory only (§12 milestone M1) — no MMU, no EIS, byte and word

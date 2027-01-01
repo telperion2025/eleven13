@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 DEC VT100 (1978), and the VT52 (1975) that it can also be: the terminal itself,
 without its window (spec §8). Like tek4010.py it knows nothing about the host:

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Single-operand instructions (spec §3 layout; Processor Handbook, instruction
 set reference): CLR, COM, INC, DEC, NEG, ADC, SBC, TST, ROR, ROL, ASR, ASL

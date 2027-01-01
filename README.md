@@ -116,4 +116,6 @@ DESIGN.md         the binding specification
 
 ## License / provenance
 
+Copyright (c) 2026 Andrew Christison, under the MIT licence: see [LICENSE](LICENSE). Other people's work in this repository keeps its own terms: see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
 Behavioral claims cite the DEC references listed in [docs/references.md](docs/references.md); where the spec and this implementation had to be reconciled during M1–M8, the deviation is noted in the PR description and in [docs/acceptance-checklist.md](docs/acceptance-checklist.md).

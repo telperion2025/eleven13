@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { --debug: the console monitor with more commands, at the dbg> prompt.
 
     b [address]   set or clear a breakpoint; without an address, list them

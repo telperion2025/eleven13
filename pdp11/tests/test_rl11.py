@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 RL11/RL01 tests (devices/rl11.py; SIMH pdp11_rl.c): register file, GSTA,
 relative SEEK, WRITE/READ sector round-trip via NPR word stealing, WCHK

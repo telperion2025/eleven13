@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 KW11-P programmable real-time clock (spec §7, P2; 11/70, 11/94).
 

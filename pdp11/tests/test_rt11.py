@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Boots real RT-11 disks from images/ and types commands at the monitor prompt.
 

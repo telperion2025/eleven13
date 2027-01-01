@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 SystemBoard — assembles the machine from its profile (spec §4.2).
 

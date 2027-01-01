@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Console and control (spec §9, §13, §15): the ODT front panel (front_panel.py),
 the extended debugger (debugger.py), session snapshots (snapshot.py), and

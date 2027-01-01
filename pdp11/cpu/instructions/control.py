@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Control instructions (spec §3 layout; Processor Handbook group 0):
 HALT 0o000000, WAIT 0o000001, RTI 0o000002, BPT 0o000003, IOT 0o000004,

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The 11/70 and J-11 MMU (spec §5.7): translation, the I/D space split, aborts and
 traps, the status registers, the register windows, per-mode stack pointers, and

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Edge-coverage tests — M8: pins the defensive/error paths that the §18.2
 coverage gate counts (cpu/ >= 90%): WAIT parking, JMP mode-0 reserved trap,

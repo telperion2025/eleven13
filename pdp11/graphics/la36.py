@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 LA36 DECwriter hardcopy rendering (spec §8) — M7: a hardcopy device, not a
 screen. Buffered slow output with realistic line pacing.

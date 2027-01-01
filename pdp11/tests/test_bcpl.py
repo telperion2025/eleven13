@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Tests of the BCPL compiler in bcpl/. The compiler runs on this computer, through
 bootstrap.py, and in the slow tests also on emulated machines that run RT-11.

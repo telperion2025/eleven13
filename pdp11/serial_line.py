@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The serial lines between a terminal's window and the emulator, which is a separate
 process: pseudo-terminals. The window has one end, and the emulator has the other.

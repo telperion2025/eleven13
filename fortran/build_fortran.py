@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Makes fortran.rx01, the RT-11 floppy disk with the FORTRAN compiler, from its source.
 

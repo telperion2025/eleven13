@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 M2 integration tests: ODT front panel (§9/§13), machine assembly and the run
 loop in main.py, and the built-in boot ROM path (§13) on the 11/03 profile.

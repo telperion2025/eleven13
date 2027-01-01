@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The RH70 Massbus controller of the 11/70, as far as it is the same for disks (unit
   Rh70Disk, at 176700) and tapes (unit Rh70Tape, at 172440).
 

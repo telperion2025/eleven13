@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 DZ11 8-line asynchronous multiplexer (spec §7, P1; 11/03, 11/70, 11/94).
 

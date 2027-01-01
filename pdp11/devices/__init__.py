@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Peripheral modules (spec §7). Each device is (a) its CSR/register file
 exposed through the I/O page and (b) a tick()/scheduled-event state machine

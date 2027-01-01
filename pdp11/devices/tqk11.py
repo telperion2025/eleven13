@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 TK50/TU81 tape via TQK11 (Q-Bus) (spec §7, P2; 11/94).
 

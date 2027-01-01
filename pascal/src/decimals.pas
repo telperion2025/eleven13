@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { Whole decimal numbers of up to 256 digits, for the commercial instructions: they
   work on strings of up to 31 digits, and a shift can add 127 more. }
 unit Decimals;

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Disk container tests (spec §16) — M3: raw RK05/RX01 images are read and
 written losslessly, and the format is sniffed from the file size.

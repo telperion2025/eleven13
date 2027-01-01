@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { TQK11: a TK50 or TU81 magnetic tape on the Q-Bus, at 174500 (11/94).
 
     174500 IP  write: initialise; read: look for commands

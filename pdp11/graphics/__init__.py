@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Graphics / terminal frontends (spec §8). Console traffic from the DL11
 flows through terminal.py to a virtual terminal; only the render backends

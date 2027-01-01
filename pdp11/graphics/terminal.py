@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Abstract terminal frontend interface (spec §8, §3 layout).
 

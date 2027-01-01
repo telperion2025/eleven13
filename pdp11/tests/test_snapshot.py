@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Snapshot save/restore tests (spec §15, §11.8) — M8: in-memory and file
 round-trips, mid-run snapshot continuation byte-identical, profile/RAM schema

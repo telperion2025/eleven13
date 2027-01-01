@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The deterministic clock and its queue of scheduled events.
 
   Time is counted in bus cycles. Devices never poll and never look at the host's

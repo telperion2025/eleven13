@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Instruction handlers, registered into cpu.core's dispatch registry via the
 @opcode decorator (§5.3). Importing this package registers every handler;

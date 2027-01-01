@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 DEC MAINDEC diagnostic runs (spec §3 layout, §11.1) — M7 harness + report.
 

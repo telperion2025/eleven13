@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The Tektronix 4010: what it stores and sends (graphics/tek4010.py), its line to the
 emulator (serial_line.Line), --console raw, and the demonstration disk.

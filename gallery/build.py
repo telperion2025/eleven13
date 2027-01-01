@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Makes gallery.rx01, the RT-11 floppy disk with the gallery, from its source.
 

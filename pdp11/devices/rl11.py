@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 RL01/RL02 disk + RL11 controller (spec §7, P1; 11/03, 11/70, 11/94).
 

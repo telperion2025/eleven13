@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Tests of the computer art gallery in gallery/, a BCPL program for the Tektronix 4010."""
 
 from __future__ import annotations

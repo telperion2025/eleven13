@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The two kinds of error that reach the user. A failed bus access inside the
   emulated machine is a third kind: EBusAbort, in unit Bus.
 

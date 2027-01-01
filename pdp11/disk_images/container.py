@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Disk/tape container formats, read-and-written losslessly (spec §16) — no
 internal conversion to an emulator-private format: if SIMH can read it,

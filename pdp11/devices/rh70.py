@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The RH70 Massbus controller of the 11/70 (spec §7), as far as it is the same for
 disks (rh70_rp.py) and tapes (rh70_tu.py). Registers and bits: bus/massbus.py.

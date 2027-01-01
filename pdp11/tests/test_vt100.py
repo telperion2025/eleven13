@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """The VT100 and VT52 without their window (graphics/vt100.py), and the keys of the window."""
 
 from __future__ import annotations

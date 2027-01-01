@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 DL11 serial line — the console DL11-E (spec §7, P0, all machines; M2).
 

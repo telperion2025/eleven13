@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 EIS instruction tests (spec §5.3/§5.4) — M4 on the 11/03 (KEF11 fitted):
 MUL/DIV/ASH/ASHC/XOR/SOB execute with Processor-Handbook condition codes

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The host's keyboard and screen, and the terminals that the guest sees.
 
   THostConsole owns standard input and output. When input is a terminal it is

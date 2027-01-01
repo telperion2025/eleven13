@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 A window that is a Tektronix 4010, with a program at the other end of its line.
 

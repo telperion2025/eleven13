@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Jump and subroutine instructions (spec §3 layout; Processor Handbook):
 JMP 0o0001dd, JSR 0o004rdd, RTS 0o00500r, EMT 0o104000-0o104377,

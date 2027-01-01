@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { Memory management of the 11/70 and the 11/94: 48 page registers (PAR and PDR
   pairs for 8 pages in I and D space for kernel, supervisor and user mode), the
   status registers MMR0-MMR3, and translation from 16-bit virtual to 22-bit

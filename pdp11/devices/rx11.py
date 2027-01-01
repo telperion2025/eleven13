@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 RX01 floppy + RX11 controller (spec §7, P0; RX02 double-density is out of
 scope for v1, §16). RT-11 boots from an RX01 image on the 11/03 and 11/94

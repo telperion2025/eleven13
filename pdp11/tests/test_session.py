@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """The emulator behind the terminals' windows (session.py, serial_line.py), and the second
 serial line. Nothing here opens a window."""
 

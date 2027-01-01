@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 pdp11 — a modular DEC PDP-11 emulator.
 

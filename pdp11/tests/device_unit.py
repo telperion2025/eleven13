@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Device register/state-machine unit tests (spec §3 layout), PRNG-seeded
 where randomness is useful.
