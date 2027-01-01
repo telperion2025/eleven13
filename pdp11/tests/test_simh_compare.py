@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Instruction-by-instruction comparison with SIMH, the reference PDP-11 simulator.
 

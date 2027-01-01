@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { TM11 controller with one TU10 magnetic tape drive.
 
     172520 MTS    status

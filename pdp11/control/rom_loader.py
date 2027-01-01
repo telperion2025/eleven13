@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Boot ROM loader (spec §9, §13) — M2.
 

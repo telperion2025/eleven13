@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Shared pytest fixtures (spec §17.9's test_m1_skeleton.py uses
 io_page_with_device).

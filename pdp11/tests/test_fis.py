@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 FIS (KEF11 floating instruction set, 0o075xxx) tests — LSI-11/11/03 only
 (spec §5.3/§5.8; profile.has_fis). Semantics cross-checked against SIMH

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 SIMH compatibility utilities (spec §16) — M8.
 

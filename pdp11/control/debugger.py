@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Extended debugger (spec §9 --debug, §14 instrumentation, §18.3 crash dump) — M7.
 

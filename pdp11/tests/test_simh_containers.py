@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 SIMH container round-trip tests (spec §16, §11.10) — M8: the .tap framing is
 that of SIMH's sim_tape.c (length, data padded to an even number of bytes, length;

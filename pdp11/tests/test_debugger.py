@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Extended debugger tests (spec §9 --debug, §14, §18.3 — M7): the disassembler,
 breakpoints/watchpoints under supervised stepping, the command shell

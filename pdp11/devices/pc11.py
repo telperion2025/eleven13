@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 PC11 paper tape reader/punch (spec §7, P0 on the 11/20 default set).
 

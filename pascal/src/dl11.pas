@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { DL11 serial line: the console, at 177560. With --line2 there is a second one, at
   176500 with the vectors 300 and 304.
 

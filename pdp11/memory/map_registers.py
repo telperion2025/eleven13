@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Bus map registers (spec §3 layout): the 11/70 Unibus Map — 22-bit physical
 addressing for 18-bit Unibus DMA devices (§5.7/§13) — and (M6) the 11/94

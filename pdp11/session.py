@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 A PDP-11 with its terminals: the emulator as a separate process, without a window, and
 the windows of the terminals at the other end of its serial lines.

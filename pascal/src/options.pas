@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The command line. The options are those of the Python version, except --gui. }
 unit Options;
 

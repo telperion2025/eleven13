@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 RP04/RP06/RP07 and RM03/RM05 disks on the 11/70's RH70 Massbus controller (spec §7).
 Register layout and bits: bus/massbus.py. The controller itself: rh70.py.

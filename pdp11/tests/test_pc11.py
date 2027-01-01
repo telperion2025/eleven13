@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 PC11 paper tape reader/punch tests (devices/pc11.py; SIMH pdp11_pt.c):
 reader GO -> frame -> PRB/DONE, read clears DONE, EOF -> ERR, punch into

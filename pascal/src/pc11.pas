@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { PC11 paper tape reader and punch.
 
     177550 PRS  reader status    <15> error, <12> busy, <7> done,

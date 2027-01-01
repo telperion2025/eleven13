@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { TU45 magnetic tapes on the 11/70's second RH70, at 172440, behind a TM02 formatter.
 
   Registers of the formatter:

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 M6: the 11/94 Q22-CD 22-bit Q-Bus map (spec §5.7/§6) — 16 entries of 256 KB
 blocks at the 0o170400 window, always in use for Q-Bus DMA (dma_host), unlike

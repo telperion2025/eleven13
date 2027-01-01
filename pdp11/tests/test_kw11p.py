@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 KW11-P programmable clock tests (devices/kw11p.py; SIMH pdp11_pclk.c):
 register file, rate table, single-shot vs repeat, FIX single tick,

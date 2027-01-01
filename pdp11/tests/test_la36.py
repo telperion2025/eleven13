@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 LA36 DECwriter frontend tests (spec §8, M7): hardcopy line buffering, CR/LF/
 FF/BEL semantics, 132-column overflow bell, and the TerminalFrontend wiring

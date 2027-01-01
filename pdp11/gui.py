@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The start window (spec §8, §19.6): which PDP-11, with what in its drives, and which
 terminals. `eleven13` without options opens it, and so does --gui.

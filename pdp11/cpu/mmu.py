@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 MMU — 11/70 and 11/94 only (spec §5.7): 48 page registers (PAR/PDR pairs for
 8 pages x I/D space x kernel, supervisor and user mode), the MMR0-MMR3 status

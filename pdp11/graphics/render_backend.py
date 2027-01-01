@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Render backends (spec §8): host-facing display/input. This module — and
 main.py only — may touch host I/O and import time.* (§19.6); the

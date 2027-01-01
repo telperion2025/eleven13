@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Determinism and measured-throughput tests (spec §5.6, §11.7, §14, §18.2) — M8.
 

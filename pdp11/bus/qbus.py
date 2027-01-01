@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Q-Bus (spec §6.1) — 11/03 (18-bit address space, 16-bit DMA in M4) and
 11/94 (22-bit Q22-CD, asynchronous, M6).

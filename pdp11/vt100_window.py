@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The window of a DEC VT100 or VT52. The terminal itself is pdp11/graphics/vt100.py;
 here are the screen, the keyboard and the speed of the line.

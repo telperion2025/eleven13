@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { RL11 controller with up to four RL01 or RL02 disks.
 
     174400 RLCS  <15:10> errors, <9:8> drive, <7> ready, <6> interrupt enable,

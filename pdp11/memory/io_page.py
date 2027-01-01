@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The I/O page: the top of physical memory where control/status registers
 live (spec §6.2).

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The commercial instruction set of the 11/94, opcodes 076000-076377 (bit 7 is ignored):
 
       020-027 L2DR     load two string descriptors from the list at Rn into R0-R3

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 VT11 framebuffer tests (graphics/framebuffer.py; SIMH pdp11_vt.c +
 display/vt11.c, DEC EK-VT11-TM-001 via bitsavers): DPC/MPR/XPR/YPR register

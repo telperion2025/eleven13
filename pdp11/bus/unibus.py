@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Unibus (spec §6.1) — 11/20 and 11/70 host bus: arbitration and device slots.
 

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 RK05 cartridge disk + RK11 controller emulation (spec §7, P0) — the
 REFERENCE device implementation for all other drivers (§7).

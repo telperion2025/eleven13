@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { RK11 controller with up to eight RK05 cartridge disks.
 
     177400 RKDS  drive status

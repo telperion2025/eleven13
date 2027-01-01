@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 M1 acceptance tests for the skeleton itself (run with: pytest pdp11).
 

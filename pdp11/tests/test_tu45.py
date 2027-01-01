@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The TU45 tapes on the 11/70's Massbus (devices/rh70_tu.py): spacing, reading,
 writing, rewinding, errors, interrupts and snapshots.

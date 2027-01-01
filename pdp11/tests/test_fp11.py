@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The FP11 floating-point unit (spec §5.8): arithmetic in cpu/fp11.py and the
 17xxxx instructions on the 11/70. The expected values come from the PDP-11

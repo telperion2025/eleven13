@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 EIS — Extended Instruction Set (spec §3 layout): MUL 0o070rss, DIV 0o071rss,
 ASH 0o072rss, ASHC 0o073rss, XOR 0o074rdd, SOB 0o077rnn, plus FIS 0o075xxx

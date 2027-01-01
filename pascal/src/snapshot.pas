@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { Snapshots: the whole state of the machine in a file, to go on from later.
 
   The file is JSON: a header, and in "core" the state itself, which is JSON too, packed

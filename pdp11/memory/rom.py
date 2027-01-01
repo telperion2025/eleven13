@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Boot/diagnostic ROM (M9312-style boot PROMs, spec §3 layout; §13).
 

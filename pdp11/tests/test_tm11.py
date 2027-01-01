@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 TM11/TU10 magtape tests (devices/tm11.py; SIMH pdp11_tm.c): register file,
 READ streaming a .tap record into memory via NPR byte stealing, tape-mark

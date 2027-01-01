@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { What is attached to the bus, and who gets it.
 
   TBusDevice is the contract that every device implements: a window of registers

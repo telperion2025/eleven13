@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The console monitor: what the @ prompt offers when the PDP-11 has halted. Addresses and
   values are octal.
 

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Tektronix 4010 storage-tube graphics terminal (1972), the part without a window.
 

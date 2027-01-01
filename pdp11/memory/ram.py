@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Byte/word-addressable RAM blocks (spec §3 layout).
 

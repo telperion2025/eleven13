@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Tests of the FORTRAN compiler in fortran/, on emulated machines that run RT-11. The
 expected output of each program in fortran/ next to this file is in its .TXT file.

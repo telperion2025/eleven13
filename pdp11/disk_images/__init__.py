@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Disk/tape image containers (spec §16): container.py reads/writes the
 SIMH-compatible formats losslessly (no emulator-private conversion — "if

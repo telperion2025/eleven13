@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 The RH70 Massbus controller and its RP06/RP07 drives (spec §7/§16): registers,
 data transfers with implied seeks, overlapped seeks, interrupts and errors.

@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { Machine profiles: the single source of truth for the differences between the
   PDP-11/03, 11/20, 11/70 and 11/94. Nothing else in the emulator asks which
   machine it is running on; it looks at these fields.

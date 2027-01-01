@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { --boot: what a DEC boot PROM does. Read the first block of a disk or tape into memory
   at 0 and jump to it, with the unit number in R0 and the controller's address in R1.
 

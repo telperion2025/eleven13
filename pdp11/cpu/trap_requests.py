@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Trap requests: one bit per trap, highest priority first (bit 0). Instructions
 and aborts set bits in CPUState.trap_requests; CPU.step then takes the most

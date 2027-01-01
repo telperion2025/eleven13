@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Double-operand instructions: MOV/MOVB, CMP/CMPB, BIT/BITB, BIC/BICB,
 BIS/BISB, ADD, SUB (spec §3 layout; Processor Handbook, instruction set

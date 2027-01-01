@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The system board: memory, the I/O page and everything that decides where an
   address goes.
 

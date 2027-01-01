@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The processor: fetch, decode and execute, operand addressing, traps and
   interrupts. The instructions are in the units CpuBase, CpuEis, CpuFloat and
   CpuCommercial, which unit InstructionSet puts together.

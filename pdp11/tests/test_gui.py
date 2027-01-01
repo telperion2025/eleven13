@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Headless tests for the optional tkinter GUI front end (pdp11/gui.py).
 
 The sandbox/CI has no display and often no libtk, so everything here avoids

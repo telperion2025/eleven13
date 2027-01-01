@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Comparison of the Free Pascal port (pascal/) with this version.
 

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 KW11-L line-frequency clock (spec §7, P0, ALL four machines — RT-11/RSTS
 depend on it, §5.6).

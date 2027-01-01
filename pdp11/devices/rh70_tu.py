@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 TU45 magnetic tapes on the 11/70's RH70 Massbus controller, behind a TM02
 formatter. Register layout and bits: bus/massbus.py. The controller: rh70.py.

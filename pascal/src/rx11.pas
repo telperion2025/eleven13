@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { RX11 controller with two RX01 diskette drives.
 
     177170 RXCS  <0> go, <3:1> function, <4> drive, <5> done, <6> interrupt

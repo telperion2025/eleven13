@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The clocks: KW11-L (line frequency, 177546) and KW11-P (programmable, 172540).
 
   KW11-L: one register, <7> done, <6> interrupt enable. It ticks 60 times a

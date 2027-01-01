@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 CPU golden tests (spec §3): instruction-level assertions over known bit
 patterns, checked against the PDP-11 Processor Handbook examples (§10.6).

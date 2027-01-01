@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 Massbus registers and codes (spec §6.1), 11/70 only: the RH70 disk controller at
 176700 and the disk drives behind it (devices/rh70_rp.py).

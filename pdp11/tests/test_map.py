@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 M5: the 11/70 Unibus map (spec §5.7/§6.1) — 31 mapping entries plus the fixed
 I/O page, the register window at 0o170200 (4-byte stride, low word + high

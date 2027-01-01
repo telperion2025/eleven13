@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 TU10 magnetic tape + TM11 controller (spec §7, P0; 11/70 default set).
 

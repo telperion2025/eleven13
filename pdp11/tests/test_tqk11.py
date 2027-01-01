@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 TQK11 MSCP tape tests (devices/tqk11.py; SIMH pdp11_tq.c / pdp11_uqssp.h /
 pdp11_mscp.h): IP/SA register semantics, the 4-step UQSSP init handshake,

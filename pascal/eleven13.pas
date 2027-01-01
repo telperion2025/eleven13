@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { eleven13: a DEC PDP-11/03, 11/20, 11/70 and 11/94 emulator.
 
   This program parses the command line, puts the machine together, and runs it. When the

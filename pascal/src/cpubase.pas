@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { The basic instruction set: everything on the 11/20, plus the small additions of
   the later machines (RTT, MFPT, SPL, MTPS, MFPS, MARK, MFPI, MTPI, MFPD, MTPD).
 

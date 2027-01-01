@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { Reading and writing the state of the machine's parts as JSON, for snapshots.
 
   A part has one State(Archive) method that names each of its fields once. The

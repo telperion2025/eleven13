@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 CPU core: registers and PSW (registers.py), the fetch/decode/execute loop
 (core.py), instruction handlers (instructions/), MMU (mmu.py), the FP11

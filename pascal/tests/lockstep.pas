@@ -1,3 +1,4 @@
+{ Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE. }
 { For pdp11/tests/test_pascal_port.py, which compares this emulator with the Python version.
 
   The command line is that of eleven13. Each input line is a number of instructions and a

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """
 CPU control registers in the I/O page: the 11/70 and J-11 block at 177740-177775
 (memory error, cache control, memory size, CPU error, program interrupt request,
